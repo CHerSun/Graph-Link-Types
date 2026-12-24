@@ -18,6 +18,9 @@ const DEFAULT_SETTINGS: GraphLinkTypesPluginSettings = {
 // layout-change events come in bursts; one delayed lookup per burst is enough.
 const RENDERER_BIND_DELAY = 250;
 
+// Dataview reports every re-indexed file separately; let a burst of saves settle before re-checking link types.
+const TYPE_REFRESH_DELAY = 500;
+
 class GraphLinkTypesSettingTab extends PluginSettingTab {
     plugin: GraphLinkTypesPlugin;
 
@@ -38,7 +41,7 @@ class GraphLinkTypesSettingTab extends PluginSettingTab {
                 .onChange(async (value) => {
                     this.plugin.settings.tagNames = value;
                     await this.plugin.saveSettings();
-                    this.plugin.startUpdateLoop();
+                    this.plugin.onSettingsChanged();
                 }));
     
         new Setting(containerEl)
@@ -49,7 +52,7 @@ class GraphLinkTypesSettingTab extends PluginSettingTab {
                 .onChange(async (value) => {
                     this.plugin.settings.tagColors = value;
                     await this.plugin.saveSettings();
-                    this.plugin.startUpdateLoop();
+                    this.plugin.onSettingsChanged();
                 }));
     
         // Define the nested setting for the legend
@@ -61,7 +64,7 @@ class GraphLinkTypesSettingTab extends PluginSettingTab {
                 .onChange(async (value) => {
                     this.plugin.settings.tagLegend = value;
                     await this.plugin.saveSettings();
-                    this.plugin.startUpdateLoop();
+                    this.plugin.onSettingsChanged();
                 }));
     }
 }
@@ -76,6 +79,10 @@ export default class GraphLinkTypesPlugin extends Plugin {
     linkManager = new LinkManager();
     indexReady = false;
     private bindTimer: number | null = null;
+    private syncPending = false;
+    private refreshTimer: number | null = null;
+    private pendingRefresh: Set<string> | null = new Set<string>(); // null means: every page
+    private appliedSettings: GraphLinkTypesPluginSettings;
 
     // Lifecycle method called when the plugin is loaded
     async onload(): Promise<void> {
@@ -97,7 +104,7 @@ export default class GraphLinkTypesPlugin extends Plugin {
                 // Only start rendering if a graph view is already open.
                 // Otherwise layout-change handler picks it up when one opens.
                 if (this.currentRenderer) {
-                    this.startUpdateLoop();
+                    this.startLoop();
                 }
             }));
             return;
@@ -109,11 +116,22 @@ export default class GraphLinkTypesPlugin extends Plugin {
 
     // Called when the plugin is disabled or Obsidian quits: leave the graph as it was before the plugin loaded.
     onunload(): void {
-        this.cancelPendingWork();
+        this.dropRenderer();
         this.linkManager.unload();
+    }
+
+    // Stop drawing on the current graph and take the labels down. For when its view is gone, or on unload.
+    private dropRenderer(): void {
+        this.cancelPendingWork();
+        if (this.refreshTimer !== null) {
+            window.clearTimeout(this.refreshTimer);
+            this.refreshTimer = null;
+        }
+        this.pendingRefresh = new Set<string>();
         if (this.currentRenderer) {
             this.linkManager.destroyMap(this.currentRenderer);
             this.currentRenderer = null;
+            this.linkManager.reset();
         }
     }
 
@@ -126,18 +144,58 @@ export default class GraphLinkTypesPlugin extends Plugin {
         // @ts-ignore
         this.registerEvent(this.app.metadataCache.on("dataview:index-ready", () => {
             this.indexReady = true;
+            // Types looked up before the index was ready may have come back empty: check every link again.
+            this.scheduleTypeRefresh(null);
         }));
 
         // @ts-ignore
-        this.registerEvent(this.app.metadataCache.on("dataview:metadata-change", () => {
+        this.registerEvent(this.app.metadataCache.on("dataview:metadata-change", (_type: string, file: string) => {
             if (this.indexReady) {
-                this.handleLayoutChange();
+                this.scheduleTypeRefresh(file);
             }
         }));
     }
 
+    // Re-read the types of the links that start in the given page ("null": in every page), once the
+    // notifications have settled. Only links whose type really changed get a new label.
+    private scheduleTypeRefresh(sourceId: string | null): void {
+        if (sourceId === null) {
+            this.pendingRefresh = null;
+        } else if (this.pendingRefresh !== null) {
+            this.pendingRefresh.add(sourceId);
+        }
+        if (this.refreshTimer !== null) {
+            window.clearTimeout(this.refreshTimer);
+        }
+        this.refreshTimer = window.setTimeout(() => {
+            this.refreshTimer = null;
+            if (this.currentRenderer) {
+                this.linkManager.refreshLinkTypes(this.currentRenderer, this.pendingRefresh, this.settings.tagColors, this.settings.tagLegend);
+            }
+            this.pendingRefresh = new Set<string>();
+        }, TYPE_REFRESH_DELAY);
+        this.startLoop();
+    }
+
+    // Called after a setting is toggled
+    onSettingsChanged(): void {
+        const previous = this.appliedSettings;
+        this.appliedSettings = { ...this.settings };
+        if (!this.currentRenderer) {
+            return;
+        }
+        if (previous.tagColors !== this.settings.tagColors) {
+            // Coloured lines and the legend are made per link, so this one toggle rebuilds the labels
+            this.linkManager.destroyMap(this.currentRenderer);
+        } else if (previous.tagLegend !== this.settings.tagLegend) {
+            this.linkManager.setLegendVisible(this.settings.tagLegend);
+        }
+        this.startLoop();
+    }
+
     async loadSettings() {
         this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+        this.appliedSettings = { ...this.settings };
     }
 
     async saveSettings() {
@@ -183,27 +241,25 @@ export default class GraphLinkTypesPlugin extends Plugin {
     checkAndUpdateRenderer(): void {
         const newRenderer = this.findRenderer();
         if (!newRenderer) {
-            this.currentRenderer = null;
-            this.cancelPendingWork();
+            this.dropRenderer();
             return;
         }
         newRenderer.px.stage.sortableChildren = true;
-        this.currentRenderer = newRenderer;
-        this.startUpdateLoop();
+        if (newRenderer !== this.currentRenderer) {
+            // The labels were made for another graph, or for none yet: they cannot simply be moved over.
+            this.dropRenderer();
+            this.currentRenderer = newRenderer;
+        }
+        this.startLoop();
     }
 
     
-    // Function to start the update loop for rendering.
-    startUpdateLoop(verbosity: number = 0): void {
+    // Make sure the animation loop is running and that the labels get synced with the graph.
+    startLoop(): void {
         if (!this.currentRenderer) {
-            if (verbosity > 0) {
-                new Notice('No valid graph renderer found.');
-            }
             return;
         }
-        const renderer : ObsidianRenderer = this.currentRenderer;
-        // Remove existing text from the graph.
-        this.linkManager.destroyMap(renderer);
+        this.syncPending = true;
 
         // Draw the next frame. A frame that is already pending is reused, never stacked upon.
         this.requestFrame();
@@ -240,24 +296,17 @@ export default class GraphLinkTypesPlugin extends Plugin {
 
         const renderer: ObsidianRenderer = this.currentRenderer;
 
-        let updateMap = false;
-
-        if (this.animationFrameId && this.animationFrameId % 10 == 0) {
-            updateMap = true;
-            // Update link manager with the current frame's links
-            this.linkManager.removeLinks(renderer, renderer.links);
+        // Now and then, bring the labels in line with the links the graph shows at the moment. They change
+        // with the filters, and whenever a local graph moves to another note. Only what differs is touched.
+        if (this.syncPending || (this.animationFrameId && this.animationFrameId % 10 == 0)) {
+            this.syncPending = false;
+            this.linkManager.syncLinks(renderer, renderer.links, this.settings.tagColors, this.settings.tagLegend);
         }
         
         // For each link in the graph, update the position of its text.
         // Guard against null source/target — can happen with broken wikilinks
         renderer.links.forEach((link: ObsidianLink) => {
             if (!link || !link.source || !link.target) return;
-            if (updateMap) {
-                const key = this.linkManager.generateKey(link.source.id, link.target.id);
-                if (!this.linkManager.linksMap.has(key)) {
-                    this.linkManager.addLink(renderer, link, this.settings.tagColors, this.settings.tagLegend);
-                }
-            }
             this.linkManager.updateLinkText(renderer, link, this.settings.tagNames);
             if (this.settings.tagColors) {
                 this.linkManager.updateLinkGraphics(renderer, link);

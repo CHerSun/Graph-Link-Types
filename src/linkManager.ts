@@ -10,6 +10,8 @@ export class LinkManager {
     linksMap: Map<string, GltLink>;
     private themeObserver: MutationObserver;
     private themeDebounceTimer: number | null = null;
+    // Pages fetched from Dataview during the current pass, so a note that links to many others costs one lookup.
+    private pageCache: Map<string, object | null> = new Map<string, object | null>();
     api: any = null;
     currentTheme : string;
     textColor : string;
@@ -61,24 +63,28 @@ export class LinkManager {
     private detectThemeChange(): void {
         let lastTheme = '';
         let lastStyleSheetHref = '';
-    
+
+        const readThemeColors = () => {
+            this.currentTheme = document.body.classList.contains('theme-dark') ? 'theme-dark' : 'theme-light';
+            const currentStyleSheetHref = document.querySelector('link[rel="stylesheet"][href*="theme"]')?.getAttribute('href');
+            if ((this.currentTheme && this.currentTheme !== lastTheme) || (currentStyleSheetHref !== lastStyleSheetHref)) {
+                this.textColor = this.getComputedColorFromClass(this.currentTheme, '--text-normal');
+                lastTheme = this.currentTheme;
+                if (currentStyleSheetHref) {
+                    lastStyleSheetHref = currentStyleSheetHref;
+                }
+            }
+        };
+        // Take the theme as it is right now: PIXI throws if a label is created before its colour is known.
+        readThemeColors();
+
         const themeObserver = this.themeObserver = new MutationObserver(() => {
             if (this.themeDebounceTimer !== null) {
                 clearTimeout(this.themeDebounceTimer);
             }
-            this.themeDebounceTimer = window.setTimeout(() => {
-                this.currentTheme = document.body.classList.contains('theme-dark') ? 'theme-dark' : 'theme-light';
-                const currentStyleSheetHref = document.querySelector('link[rel="stylesheet"][href*="theme"]')?.getAttribute('href');
-                if ((this.currentTheme && this.currentTheme !== lastTheme) || (currentStyleSheetHref !== lastStyleSheetHref)) {
-                    this.textColor = this.getComputedColorFromClass(this.currentTheme, '--text-normal');
-                    lastTheme = this.currentTheme;
-                    if (currentStyleSheetHref) {
-                        lastStyleSheetHref = currentStyleSheetHref;
-                    }
-                }
-            }, 100); // Debounce delay
+            this.themeDebounceTimer = window.setTimeout(readThemeColors, 100); // Debounce delay
         });
-    
+
         themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
         themeObserver.observe(document.head, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] });
     }
@@ -122,11 +128,14 @@ export class LinkManager {
         const key = this.generateKey(obLink.source.id, obLink.target.id);
         const reverseKey = this.generateKey(obLink.target.id, obLink.source.id);
         const pairStatus = (obLink.source.id !== obLink.target.id) && this.linksMap.has(reverseKey) ? LinkPair.Second : LinkPair.None;
+        // Look the type up once: it is the text of the label and the key into the legend
+        const linkType = this.getMetadataKeyForLink(obLink.source.id, obLink.target.id);
         const newLink: GltLink = {
             obsidianLink: obLink,
             pairStatus: pairStatus,
-            pixiText: this.initializeLinkText(renderer, obLink, pairStatus),
-            pixiGraphics: tagColors ? this.initializeLinkGraphics(renderer, obLink, tagLegend) : null,
+            linkType: linkType,
+            pixiText: this.initializeLinkText(renderer, obLink, linkType, pairStatus),
+            pixiGraphics: tagColors ? this.initializeLinkGraphics(renderer, obLink, linkType, tagLegend) : null,
         };
 
         this.linksMap.set(key, newLink);
@@ -187,16 +196,70 @@ export class LinkManager {
         }
     }
 
-    removeLinks(renderer: ObsidianRenderer, currentLinks: ObsidianLink[]): void {
-        const currentKeys = new Set(currentLinks.map(link => this.generateKey(link.source.id, link.target.id)));
-        // remove any links in our map that aren't in this list
-        this.linksMap.forEach((_, key) => {
-            if (!currentKeys.has(key)) {
-                const link = this.linksMap.get(key);
-                if (link) {
-                    this.removeLink(renderer, link.obsidianLink);
-                }
+    // Bring the labels in line with the links the graph shows right now: add the ones that appeared
+    // and take down the ones that went. Labels that are still wanted are left alone.
+    syncLinks(renderer: ObsidianRenderer, currentLinks: ObsidianLink[], tagColors: boolean, tagLegend: boolean): void {
+        if (!renderer.px || !renderer.px.stage) return;
+        this.pageCache.clear();
+        const currentKeys = new Set<string>();
+        for (const link of currentLinks) {
+            // A broken link can have no source or target
+            if (!link || !link.source || !link.target) continue;
+            const key = this.generateKey(link.source.id, link.target.id);
+            currentKeys.add(key);
+            if (!this.linksMap.has(key)) {
+                this.addLink(renderer, link, tagColors, tagLegend);
             }
+        }
+        this.linksMap.forEach((gltLink, key) => {
+            if (!currentKeys.has(key)) {
+                this.removeLink(renderer, gltLink.obsidianLink);
+            }
+        });
+        this.pageCache.clear();
+    }
+
+    // Re-read the types of the links that start in one of the given pages (in every page if
+    // "sources" is null) and swap the label of the ones whose type changed.
+    refreshLinkTypes(renderer: ObsidianRenderer, sources: Set<string> | null, tagColors: boolean, tagLegend: boolean): void {
+        if (!renderer.px || !renderer.px.stage) return;
+        this.pageCache.clear();
+        const changed = new Set<string>();
+        this.linksMap.forEach((gltLink, key) => {
+            const { source, target } = gltLink.obsidianLink;
+            if (sources && !sources.has(source.id)) return;
+            if (this.getMetadataKeyForLink(source.id, target.id) !== gltLink.linkType) {
+                changed.add(key);
+            }
+        });
+        const done = new Set<string>();
+        for (const key of changed) {
+            if (done.has(key)) continue;
+            const gltLink = this.linksMap.get(key);
+            if (!gltLink) continue;
+            const link = gltLink.obsidianLink;
+            // The label of a mutual link is placed relative to its partner: redo both, in that order
+            const partnerKey = this.generateKey(link.target.id, link.source.id);
+            const partner = link.source.id !== link.target.id ? this.linksMap.get(partnerKey) : undefined;
+            if (partner) {
+                this.removeLink(renderer, partner.obsidianLink);
+            }
+            this.removeLink(renderer, link);
+            if (partner) {
+                this.addLink(renderer, partner.obsidianLink, tagColors, tagLegend);
+                done.add(partnerKey);
+            }
+            this.addLink(renderer, link, tagColors, tagLegend);
+            done.add(key);
+        }
+        this.pageCache.clear();
+    }
+
+    // Show or hide the legend that Type Colors draws on the graph
+    setLegendVisible(visible: boolean): void {
+        this.tagColors.forEach((legendGraphic) => {
+            legendGraphic.legendText.alpha = visible ? 1 : 0;
+            legendGraphic.legendGraphics.alpha = visible ? 1 : 0;
         });
     }
 
@@ -287,26 +350,20 @@ export class LinkManager {
         }
     }
 
-    // Create or update text for a given link
-    private initializeLinkText(renderer: ObsidianRenderer, link: ObsidianLink, pairStatus : LinkPair): Text | null{
-
-        // Get the text to display for the link
-        let linkString: string | null = this.getMetadataKeyForLink(link.source.id, link.target.id);
-        if (linkString === null) {
+    // Create the label for a given link
+    private initializeLinkText(renderer: ObsidianRenderer, link: ObsidianLink, linkType: string | null, pairStatus : LinkPair): Text | null {
+        if (linkType === null) {
             return null;
         } //doesn't add if link is null
+        let linkString: string = linkType;
         if (link.source.id === link.target.id) {
             linkString = "";
         }
 
-        if (pairStatus === LinkPair.None) {
-
-        } else if (pairStatus === LinkPair.First) {
+        if (pairStatus === LinkPair.First) {
             linkString = linkString + "\n\n";
         } else if (pairStatus === LinkPair.Second) {
             linkString = "\n\n" + linkString;
-        } else {
-
         }
 
         // Define the style for the text
@@ -320,31 +377,23 @@ export class LinkManager {
 
         text.zIndex = 1;
         text.anchor.set(0.5, 0.5);
-
-
-
-        this.updateLinkText(renderer, link, false);
         renderer.px.stage.addChild(text);
-        
+
         return text
     }
 
-    // Create or update text for a given link
-    private initializeLinkGraphics(renderer: ObsidianRenderer, link: ObsidianLink, tagLegend: boolean): Graphics | null{
-
-        // Get the text to display for the link
-        let linkString: string | null = this.getMetadataKeyForLink(link.source.id, link.target.id);
-        if (linkString === null) {
+    // Create the coloured line for a given link
+    private initializeLinkGraphics(renderer: ObsidianRenderer, link: ObsidianLink, linkType: string | null, tagLegend: boolean): Graphics | null {
+        if (linkType === null) {
             return null;
         } //doesn't add if link is null
 
+        let linkString: string = linkType;
         let color;
-        
+
         if (link.source.id === link.target.id) {
             linkString = "";
         } else {
-
-
             if (!this.tagColors.has(linkString)) { // this tag is not in the map yet
                 color = this.categoricalColors[this.currentTagColorIndex];
 
@@ -357,7 +406,7 @@ export class LinkManager {
                 textL.y = this.yOffset;
                 renderer.px.stage.addChild(textL);
 
-                    // Calculate the starting x-coordinate for the line, based on the text width
+                // Calculate the starting x-coordinate for the line, based on the text width
                 const lineStartX = this.xOffset + textL.width + this.spaceBetweenTextAndLine;
 
                 const graphicsL = new Graphics();
@@ -375,13 +424,12 @@ export class LinkManager {
                     color: color,
                     legendText: textL,
                     legendGraphics: graphicsL,
-                    nUsing: 0,
+                    nUsing: 1, // this link is using it
                 };
 
                 this.tagColors.set(linkString, newLegendGraphic);
             } else {                              // this tag is in the map already
                 const legendGraphic = this.tagColors.get(linkString)
-                
                 if (legendGraphic) {
                     color = legendGraphic?.color;
                     legendGraphic.nUsing += 1;
@@ -391,16 +439,13 @@ export class LinkManager {
             }
         }
 
-
         const graphics = new Graphics();
         graphics.lineStyle(3/Math.sqrt(renderer.nodeScale), color)
         graphics.zIndex = 0;
         renderer.px.stage.addChild(graphics); // Add the line to the stage
 
-
         this.updateLinkGraphics(renderer, link);
 
-        
         return graphics
     }
 
@@ -429,15 +474,30 @@ export class LinkManager {
     // Remove all text nodes from the graph
     destroyMap(renderer: ObsidianRenderer): void {
         if (this.linksMap.size > 0) {
-            this.linksMap.forEach((gltLink, linkKey) => {   
-                this.removeLink(renderer, gltLink.obsidianLink)   
+            this.linksMap.forEach((gltLink, linkKey) => {
+                this.removeLink(renderer, gltLink.obsidianLink)
             });
         }
+        this.reset();
+    }
+
+    // Forget every label without touching the graph, for a renderer that is already gone
+    reset(): void {
+        this.linksMap.clear();
+        this.tagColors.clear();
+        this.yOffset = 5;
+        this.currentTagColorIndex = 0;
     }
 
     // Get the metadata key for a link between two pages
     private getMetadataKeyForLink(sourceId: string, targetId: string): string | null {
-        const sourcePage: any = this.api.page(sourceId);
+        if (!this.api) return null;
+        let sourcePage = this.pageCache.get(sourceId);
+        if (sourcePage === undefined) {
+            const page: object | null = this.api.page(sourceId) || null;
+            this.pageCache.set(sourceId, page);
+            sourcePage = page;
+        }
         if (!sourcePage) return null;
 
         for (const [key, value] of Object.entries(sourcePage)) {

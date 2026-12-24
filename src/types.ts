@@ -56,6 +56,8 @@ export enum LinkPair {
 export interface GltLink {
     obsidianLink: ObsidianLink;
     pairStatus: LinkPair;
+    // Dataview property that links the source to the target; null when no property does
+    linkType: string | null;
     pixiText: Text | null;
     pixiGraphics: Graphics | null;
 }
