@@ -46,11 +46,11 @@ GraphLinkTypes will display "related" on the link in the graph view.
 
 ![A link that goes one way, two notes that link to each other with the same type, and two notes that link to each other with different types](docs/how-links-are-drawn.png)
 
-- a link that goes one way is one arrow. Its label rests on the line above it and reads from left to right;
+- a link that goes one way is one arrow, with its label above it;
 - two notes that link to each other with the *same* type (a `marriage` property on both, say) get one line with a head at each end, and one label;
-- two notes that link to each other with *different* types get two lines, side by side. Each has an arrowhead that is only its outer half, so that it does not lie across the other line, and a label of its own resting on that line, its bottom towards it. One of the two labels therefore lies upside down.
+- two notes that link to each other with *different* types get two lines, side by side. Each has an arrowhead that is only its outer half, so that it does not lie across the other line, and a label of its own beside it: one above the pair and one below. Their colour and their place tell the two apart.
 
-A label lies beside its line with a small gap, and never crosses a line.
+A label runs along its line, close beside it with a small gap, and never crosses a line. Every label reads from left to right; a vertical link reads upwards.
 
 If Obsidian's own graph option "Arrows" is on as well, its small arrowheads appear underneath; turn it off if you want only these.
 
