@@ -67,7 +67,8 @@
 					"assets": [
 						"main.js",
 						"manifest.json"
-					]
+					],
+					"successCommentCondition": false
 				}
 			]
 		]
