@@ -9,6 +9,8 @@ export interface ObsidianRenderer {
             children: any[];
         };
     };
+    // The canvas Obsidian lays over the graph view; pointer and wheel input on the graph lands on it
+    interactiveEl?: HTMLElement;
     links: any[];
     nodeScale: number;
     panX: number;
@@ -60,6 +62,15 @@ export interface GltLink {
     linkType: string | null;
     pixiText: Text | null;
     pixiGraphics: Graphics | null;
+    // Stroke colour of pixiGraphics when Type Colors is on
+    color: number | undefined;
+    // What the label was last drawn for; a link whose endpoints and label alphas still match is skipped
+    sourceX: number | null;
+    sourceY: number | null;
+    targetX: number | null;
+    targetY: number | null;
+    sourceAlpha: number;
+    targetAlpha: number;
 }
 
 export interface GltLegendGraphic {
