@@ -21,8 +21,6 @@ export interface GraphLinkTypesPluginSettings {
     tagLegend: boolean;
     // Draw an arrowhead where each link points, whether or not colours are on
     showArrows: boolean;
-    // For links that go both ways with different types: draw only the outer half of each arrowhead
-    halfArrowheads: boolean;
 }
 
 export interface ObsidianRenderer {

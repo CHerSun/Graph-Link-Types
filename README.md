@@ -39,22 +39,23 @@ GraphLinkTypes will display "related" on the link in the graph view.
 
 - Dynamically rendered link types in Obsidian's graph view.
 - Custom text display for each link based on metadata.
-- Links drawn as arrows, so that the direction of a relationship is visible.
+- Links drawn as arrows, with their type running along the arrow.
 - Efficient updating and rendering using PIXI.js.
 
 ## Settings
 
 - **Type Names**: show the type of each link as a label.
-- **Type Colors**: colour each link's line and label by its type, and show a legend. Every type on the graph gets a colour of its own.
+- **Type Colors**: colour each link's line and label by its type, and show a legend. Every type on the graph gets a colour of its own, kept readable on a dark or a light theme.
 - **Show Legend**: show or hide that legend.
-- **Arrowheads**: draw an arrowhead where each link points, whether or not colours are on. Without colours, the arrowheads sit on Obsidian's own link lines.
-- **Half Arrowheads**: when two notes link to each other with *different* types, draw only the outer half of each arrowhead.
+- **Arrowheads**: draw an arrowhead where each link points, whether Type Colors is on or not. Without colours, the arrowheads sit on Obsidian's own link lines.
 
 How a link is drawn:
 
-- a link that goes one way is one arrow with one label;
-- two notes that link to each other with the *same* type (a `marriage` property on both, say) are one line with an arrowhead at each end, and one label;
-- two notes that link to each other with *different* types get two lines, side by side, each with its own arrowhead and its own label.
+- a link that goes one way is one arrow. Its label runs along it and reads from left to right;
+- two notes that link to each other with the *same* type (a `marriage` property on both, say) get one line with a head at each end, and one label;
+- two notes that link to each other with *different* types get two lines, side by side. Each has an arrowhead that is only its outer half, so that it does not lie across the other line, and a label that reads the way its arrow points. One of the two labels therefore lies upside down.
+
+A label lies beside its own line with a small gap, and never crosses a line.
 
 If Obsidian's own graph option "Arrows" is on as well, its small arrowheads appear underneath; turn it off if you want only these.
 

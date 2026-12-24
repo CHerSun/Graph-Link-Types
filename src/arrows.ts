@@ -45,8 +45,6 @@ export interface ArrowLayout {
     shape: LinkShape;
     // Draw a line of this link's own, beside Obsidian's
     line: boolean;
-    // Draw only the outer half of the head. For a link whose opposite number has another type.
-    halfHead: boolean;
     // What the label measures on the screen
     labelWidth: number;
     labelHeight: number;
@@ -57,7 +55,9 @@ export interface ArrowLayout {
 // Notes and labels grow with the square root of the zoom; the arrow does the same to stay in proportion.
 const headLength = (zoom: number) => 9 * Math.sqrt(zoom);
 const headHalfWidth = (zoom: number) => 3.5 * Math.sqrt(zoom);
-const halfHeadHalfWidth = (zoom: number) => 4.5 * Math.sqrt(zoom);
+// A half head has half the area of a whole one, so it is made a little larger to carry the same weight
+const halfHeadLength = (zoom: number) => 10.5 * Math.sqrt(zoom);
+const halfHeadHalfWidth = (zoom: number) => 5.5 * Math.sqrt(zoom);
 // Between a line and the label that runs along beside it
 const labelGap = (zoom: number) => 3 * Math.sqrt(zoom);
 // Between the ends of the arrow and a label that runs along it
@@ -93,21 +93,25 @@ export function layoutArrow(a: ArrowLayout): ArrowGeometry {
     };
     if (a.shape === LinkShape.None || a.shape === LinkShape.MutualSameHidden) return geometry;
 
+    const bothEnds = a.shape === LinkShape.MutualSame;
+    const apart = a.shape === LinkShape.MutualDifferent;
+
     // Where the drawing starts and ends along the link: a little away from the notes
     const clearance = (a.line ? 1.5 : 1) * Math.sqrt(zoom);
     const from = a.sourceRadius + clearance, to = length - a.targetRadius - clearance;
-    const bothEnds = a.shape === LinkShape.MutualSame;
-    const apart = a.shape === LinkShape.MutualDifferent;
+
     // A link with a line of its own has it beside Obsidian's line. The two lines of a pair with different
     // types are put further apart than a single line, so that they can be told apart.
     const offset = a.line ? (apart ? 3 : 1.5) * Math.sqrt(zoom) : 0;
     const ox = nx * offset, oy = ny * offset;
 
     // A head shrinks on a short link, and is left out when there is no room for it
-    const headSize = Math.min(headLength(zoom), Math.max(0, (to - from) / (bothEnds ? 2.4 : 1.35)));
+    const headSize = Math.min((apart ? halfHeadLength : headLength)(zoom), Math.max(0, (to - from) / (bothEnds ? 2.4 : 1.35)));
     const hasHead = headSize >= 2.5 * Math.sqrt(zoom);
     if (hasHead) {
-        const half = a.halfHead && apart;
+        // Where two notes link to each other with different types, the head is only its outer half: a whole one
+        // would lie across the other line
+        const half = apart;
         const halfWidth = (half ? halfHeadHalfWidth : headHalfWidth)(zoom);
         // At the target, pointing at it
         geometry.heads.push({ x: sx + ux * to + ox, y: sy + uy * to + oy, dx: ux, dy: uy, ax: nx, ay: ny, length: headSize, halfWidth, half });

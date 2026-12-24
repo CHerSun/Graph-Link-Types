@@ -8,7 +8,6 @@ const DEFAULT_SETTINGS: GraphLinkTypesPluginSettings = {
     tagNames: true,
     tagLegend: true,
     showArrows: true,
-    halfArrowheads: false,
 };
 
 // layout-change events come in bursts; one delayed lookup per burst is enough.
@@ -77,17 +76,6 @@ class GraphLinkTypesSettingTab extends PluginSettingTab {
                 .setValue(this.plugin.settings.showArrows)
                 .onChange(async (value) => {
                     this.plugin.settings.showArrows = value;
-                    await this.plugin.saveSettings();
-                    this.plugin.onSettingsChanged();
-                }));
-
-        new Setting(containerEl)
-            .setName('Half Arrowheads')
-            .setDesc('When two notes link to each other with different types, draw only the outer half of each arrowhead, so that the two lines are easier to tell apart.')
-            .addToggle(toggle => toggle
-                .setValue(this.plugin.settings.halfArrowheads)
-                .onChange(async (value) => {
-                    this.plugin.settings.halfArrowheads = value;
                     await this.plugin.saveSettings();
                     this.plugin.onSettingsChanged();
                 }));
@@ -223,7 +211,7 @@ export default class GraphLinkTypesPlugin extends Plugin {
         } else if (previous.tagLegend !== this.settings.tagLegend) {
             this.linkManager.setLegendVisible(this.settings.tagLegend);
         }
-        // Showing or hiding names, or the shape of the arrowheads, changes every arrow, moved or not
+        // Showing or hiding names changes every arrow, moved or not
         this.linkManager.invalidate();
         this.requestDraw();
     }

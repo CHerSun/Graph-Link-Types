@@ -514,7 +514,6 @@ export class LinkManager {
                 targetRadius: this.nodeRadius(target, renderer),
                 shape: gltLink.shape,
                 line: gltLink.colored,
-                halfHead: settings.halfArrowheads,
                 labelWidth: text ? text.width : 0,
                 labelHeight: text ? text.height : 0,
                 lineWidth: this.lineWidth(renderer),
