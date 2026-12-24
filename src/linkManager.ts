@@ -501,6 +501,7 @@ export class LinkManager {
             if (text) {
                 text.scale.set(1 / (3 * renderer.nodeScale));
             }
+            // The label is put and turned by the geometry, in the size it has on the screen just now
             const geometry = layoutArrow({
                 sourceX: source.x,
                 sourceY: source.y,
@@ -514,15 +515,16 @@ export class LinkManager {
                 shape: gltLink.shape,
                 line: gltLink.colored,
                 halfHead: settings.halfArrowheads,
-                // A label makes room for the label of its link's opposite number on the side its own line is
-                // drawn on: above the link when the target is to the left of the source.
-                labelAbove: target.x < source.x || (target.x === source.x && source.id < target.id),
+                labelWidth: text ? text.width : 0,
                 labelHeight: text ? text.height : 0,
+                lineWidth: this.lineWidth(renderer),
             });
 
             if (text && text.parent === stage) {
                 text.x = geometry.labelX;
                 text.y = geometry.labelY;
+                // Along its arrow: one of a pair reads the way that arrow points, so it may lie upside down
+                text.rotation = geometry.labelRotation;
                 if (colorChanged || themeChanged) {
                     text.style.fill = gltLink.colored ? this.shownColor(gltLink.color) : this.textColor;
                 }
@@ -547,7 +549,7 @@ export class LinkManager {
         graphics.clear(); // Clear the previous drawing to prepare for the update
         const color = gltLink.colored ? this.shownColor(gltLink.color) : this.textColor;
         if (geometry.line) {
-            graphics.lineStyle(3 / Math.sqrt(renderer.nodeScale), color, 0.6);
+            graphics.lineStyle(this.lineWidth(renderer), color, 0.6);
             graphics.moveTo(geometry.line.x1, geometry.line.y1); // Move to the starting point of the line (source node)
             graphics.lineTo(geometry.line.x2, geometry.line.y2); // Draw the line up to its head (target node)
         }
@@ -570,6 +572,11 @@ export class LinkManager {
             graphics.closePath();
         }
         graphics.endFill();
+    }
+
+    // How thick a line of the plugin's own is, across
+    private lineWidth(renderer: ObsidianRenderer): number {
+        return 3 / Math.sqrt(renderer.nodeScale);
     }
 
     // A note's radius on screen. Obsidian draws a note with a radius of 3·√(weight + 1) graph units, at least 8
