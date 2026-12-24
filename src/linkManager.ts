@@ -1,5 +1,5 @@
 
-import { ObsidianRenderer, ObsidianLink, LinkPair, GltLink, DataviewLinkType , GltLegendGraphic} from 'src/types';
+import { ObsidianRenderer, ObsidianLink, LinkPair, GltLink, DataviewLinkType , GltLegendGraphic, ignorePointerEvents } from 'src/types';
 
 import { Text, TextStyle , Graphics, Color}  from 'pixi.js';
 // @ts-ignore
@@ -418,6 +418,10 @@ export class LinkManager {
 
         text.zIndex = 1;
         text.anchor.set(0.5, 0.5);
+        // Obsidian's stage is an interactive "static" container, and PIXI hands that mode down to everything
+        // added to it. An object that merely contains the pointer then counts as a hit and ends the search,
+        // so the note under a label never received the press and could not be clicked. Take no pointer events.
+        ignorePointerEvents(text);
         renderer.px.stage.addChild(text);
 
         return text
@@ -445,12 +449,14 @@ export class LinkManager {
                 const textL = new Text(linkString, { fontFamily: 'Arial', fontSize: 14, fill: this.textColor });
                 textL.x = this.xOffset;
                 textL.y = this.yOffset;
+                ignorePointerEvents(textL); // see initializeLinkText
                 renderer.px.stage.addChild(textL);
 
                 // Calculate the starting x-coordinate for the line, based on the text width
                 const lineStartX = this.xOffset + textL.width + this.spaceBetweenTextAndLine;
 
                 const graphicsL = new Graphics();
+                ignorePointerEvents(graphicsL); // see initializeLinkText
                 graphicsL.lineStyle(2, color, 1); // Assuming 'color' is in a PIXI-compatible format
                 graphicsL.moveTo(lineStartX, this.yOffset + (this.lineHeight / 2)); // Start a little below the text
                 graphicsL.lineTo(lineStartX + this.lineLength, this.yOffset + (this.lineHeight / 2)); // 40 pixels wide line
@@ -481,6 +487,7 @@ export class LinkManager {
         }
 
         const graphics = new Graphics();
+        ignorePointerEvents(graphics); // see initializeLinkText
         graphics.lineStyle(3/Math.sqrt(renderer.nodeScale), color)
         graphics.zIndex = 0;
         renderer.px.stage.addChild(graphics); // Add the line to the stage
