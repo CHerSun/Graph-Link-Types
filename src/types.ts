@@ -1,5 +1,17 @@
 import { Text , Graphics}  from 'pixi.js';
 
+// PIXI's typings expose `eventMode` only through a global type mixin, which this project's TypeScript setup
+// does not pick up (it reports the property as missing). It does exist at runtime, so declare it here.
+interface TakesNoPointerEvents {
+    eventMode?: string;
+}
+
+// Have an object the plugin adds to the graph take no part in pointer events. Without this, every such
+// object swallows presses that land on it (see LinkManager.initializeLinkText).
+export function ignorePointerEvents(object: object): void {
+    (object as TakesNoPointerEvents).eventMode = 'none';
+}
+
 export interface ObsidianRenderer {
     px: {
         stage: {
