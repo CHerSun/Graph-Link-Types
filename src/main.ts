@@ -15,6 +15,9 @@ const DEFAULT_SETTINGS: GraphLinkTypesPluginSettings = {
     tagLegend: true,
 };
 
+// layout-change events come in bursts; one delayed lookup per burst is enough.
+const RENDERER_BIND_DELAY = 250;
+
 class GraphLinkTypesSettingTab extends PluginSettingTab {
     plugin: GraphLinkTypesPlugin;
 
@@ -72,6 +75,7 @@ export default class GraphLinkTypesPlugin extends Plugin {
     animationFrameId: number | null = null;
     linkManager = new LinkManager();
     indexReady = false;
+    private bindTimer: number | null = null;
 
     // Lifecycle method called when the plugin is loaded
     async onload(): Promise<void> {
@@ -101,6 +105,16 @@ export default class GraphLinkTypesPlugin extends Plugin {
 
         this.linkManager.api = this.api;
         this.initEventHandlers();
+    }
+
+    // Called when the plugin is disabled or Obsidian quits: leave the graph as it was before the plugin loaded.
+    onunload(): void {
+        this.cancelPendingWork();
+        this.linkManager.unload();
+        if (this.currentRenderer) {
+            this.linkManager.destroyMap(this.currentRenderer);
+            this.currentRenderer = null;
+        }
     }
 
     private initEventHandlers(): void {
@@ -152,20 +166,25 @@ export default class GraphLinkTypesPlugin extends Plugin {
         return null;
     }
     
-    async handleLayoutChange() {
-        // Cancel the animation frame on layout change
-        if (this.animationFrameId !== null) {
-            cancelAnimationFrame(this.animationFrameId);
-            this.animationFrameId = null;
+    handleLayoutChange(): void {
+        // Coalesce a burst of events into a single delayed lookup. Each event used to cancel the
+        // pending frame and then wait on a poll of its own; an event arriving during that wait had
+        // nothing to cancel and started an animation loop of its own when its poll found a renderer,
+        // so loops piled up over the session and every one of them redrew the graph each frame.
+        if (this.bindTimer !== null) {
+            window.clearTimeout(this.bindTimer);
         }
-        await this.waitForRenderer();
-        this.checkAndUpdateRenderer();
+        this.bindTimer = window.setTimeout(() => {
+            this.bindTimer = null;
+            this.checkAndUpdateRenderer();
+        }, RENDERER_BIND_DELAY);
     }
 
-    checkAndUpdateRenderer() {
+    checkAndUpdateRenderer(): void {
         const newRenderer = this.findRenderer();
         if (!newRenderer) {
             this.currentRenderer = null;
+            this.cancelPendingWork();
             return;
         }
         newRenderer.px.stage.sortableChildren = true;
@@ -174,23 +193,6 @@ export default class GraphLinkTypesPlugin extends Plugin {
     }
 
     
-    waitForRenderer(): Promise<void> {
-        return new Promise((resolve) => {
-            const checkInterval = 500;
-            const maxWait = 10000; // 10 seconds max — don't poll forever
-            let elapsed = 0;
-
-            const intervalId = setInterval(() => {
-                const renderer = this.findRenderer();
-                elapsed += checkInterval;
-                if (renderer || elapsed >= maxWait) {
-                    clearInterval(intervalId);
-                    resolve();
-                }
-            }, checkInterval);
-        });
-    }
-
     // Function to start the update loop for rendering.
     startUpdateLoop(verbosity: number = 0): void {
         if (!this.currentRenderer) {
@@ -203,16 +205,36 @@ export default class GraphLinkTypesPlugin extends Plugin {
         // Remove existing text from the graph.
         this.linkManager.destroyMap(renderer);
 
-        // Call the function to update positions in the next animation frame.
-        requestAnimationFrame(this.updatePositions.bind(this));
+        // Draw the next frame. A frame that is already pending is reused, never stacked upon.
+        this.requestFrame();
+    }
+
+    // Schedule a frame unless one is already pending, so that a single animation loop is running at most.
+    private requestFrame(): void {
+        if (this.animationFrameId === null && this.currentRenderer) {
+            this.animationFrameId = requestAnimationFrame(this.updatePositions);
+        }
+    }
+
+    // Stop the animation loop and drop any pending renderer lookup.
+    private cancelPendingWork(): void {
+        if (this.animationFrameId !== null) {
+            cancelAnimationFrame(this.animationFrameId);
+            this.animationFrameId = null;
+        }
+        if (this.bindTimer !== null) {
+            window.clearTimeout(this.bindTimer);
+            this.bindTimer = null;
+        }
     }
 
 
     // Function to continuously update the positions of text objects.
-    updatePositions(): void {
+    private updatePositions = (): void => {
 
         // Find the graph renderer in the workspace.
         if (!this.currentRenderer) {
+            this.animationFrameId = null;
             return;
         }
 
@@ -243,7 +265,8 @@ export default class GraphLinkTypesPlugin extends Plugin {
         });
 
         // Continue updating positions in the next animation frame.
-        this.animationFrameId = requestAnimationFrame(this.updatePositions.bind(this));
+        this.animationFrameId = null;
+        this.requestFrame();
     }
 
     private isObsidianRenderer(renderer: any): renderer is ObsidianRenderer {

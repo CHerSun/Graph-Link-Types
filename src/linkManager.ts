@@ -8,6 +8,8 @@ import extractLinks from 'markdown-link-extractor';
 
 export class LinkManager {
     linksMap: Map<string, GltLink>;
+    private themeObserver: MutationObserver;
+    private themeDebounceTimer: number | null = null;
     api: any = null;
     currentTheme : string;
     textColor : string;
@@ -59,11 +61,12 @@ export class LinkManager {
     private detectThemeChange(): void {
         let lastTheme = '';
         let lastStyleSheetHref = '';
-        let debounceTimer: number;
     
-        const themeObserver = new MutationObserver(() => {
-            clearTimeout(debounceTimer);
-            debounceTimer = window.setTimeout(() => {
+        const themeObserver = this.themeObserver = new MutationObserver(() => {
+            if (this.themeDebounceTimer !== null) {
+                clearTimeout(this.themeDebounceTimer);
+            }
+            this.themeDebounceTimer = window.setTimeout(() => {
                 this.currentTheme = document.body.classList.contains('theme-dark') ? 'theme-dark' : 'theme-light';
                 const currentStyleSheetHref = document.querySelector('link[rel="stylesheet"][href*="theme"]')?.getAttribute('href');
                 if ((this.currentTheme && this.currentTheme !== lastTheme) || (currentStyleSheetHref !== lastStyleSheetHref)) {
@@ -78,6 +81,15 @@ export class LinkManager {
     
         themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
         themeObserver.observe(document.head, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] });
+    }
+
+    // Stop watching the theme; called when the plugin is unloaded.
+    unload(): void {
+        this.themeObserver.disconnect();
+        if (this.themeDebounceTimer !== null) {
+            clearTimeout(this.themeDebounceTimer);
+            this.themeDebounceTimer = null;
+        }
     }
     
     private getComputedColorFromClass(className : string, cssVariable : string) : string {
