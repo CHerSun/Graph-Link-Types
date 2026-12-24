@@ -181,9 +181,6 @@ export class LinkManager {
                 if (legendGraphic) {
                     legendGraphic.nUsing -= 1;
                     if (legendGraphic.nUsing < 1) {
-                        this.yOffset -= this.lineHeight;
-                        this.currentTagColorIndex -= 1;
-                        if (this.currentTagColorIndex < 0) this.currentTagColorIndex = this.categoricalColors.length - 1;
                         if (legendGraphic.legendText.parent === stage) {
                             stage.removeChild(legendGraphic.legendText);
                             legendGraphic.legendText.destroy();
@@ -193,6 +190,8 @@ export class LinkManager {
                             legendGraphic.legendGraphics.destroy();
                         }
                         this.tagColors.delete(colorKey);
+                        // The entries that remain close ranks
+                        this.layoutLegend();
                     }
                 }
             }
@@ -270,6 +269,32 @@ export class LinkManager {
         this.tagColors.forEach((legendGraphic) => {
             legendGraphic.legendText.alpha = visible ? 1 : 0;
             legendGraphic.legendGraphics.alpha = visible ? 1 : 0;
+        });
+    }
+
+    // Whether a type on the graph is shown in this colour
+    private colourInUse(color: number): boolean {
+        for (const legendGraphic of this.tagColors.values()) {
+            if (legendGraphic.color === color) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Stack the entries of the legend one under another from the top, and remember where the next one goes
+    private layoutLegend(): void {
+        this.yOffset = 5;
+        this.tagColors.forEach((legendGraphic) => {
+            legendGraphic.legendText.y = this.yOffset;
+            // The line starts after the text
+            const lineStartX = this.xOffset + legendGraphic.legendText.width + this.spaceBetweenTextAndLine;
+            const line = legendGraphic.legendGraphics;
+            line.clear();
+            line.lineStyle(2, legendGraphic.color, 1);
+            line.moveTo(lineStartX, this.yOffset + (this.lineHeight / 2)); // Start a little below the text
+            line.lineTo(lineStartX + this.lineLength, this.yOffset + (this.lineHeight / 2)); // 40 pixels wide line
+            this.yOffset += this.lineHeight;
         });
     }
 
@@ -440,10 +465,14 @@ export class LinkManager {
             linkString = "";
         } else {
             if (!this.tagColors.has(linkString)) { // this tag is not in the map yet
-                color = this.categoricalColors[this.currentTagColorIndex];
-
-                // Increment and wrap the index to cycle through colors
-                this.currentTagColorIndex = (this.currentTagColorIndex + 1) % this.categoricalColors.length;
+                // A colour that a type still on the graph has is not given to a second type
+                color = this.categoricalColors.find((candidate) => !this.colourInUse(candidate));
+                if (color === undefined) {
+                    // Every colour is in use: go round again
+                    color = this.categoricalColors[this.currentTagColorIndex];
+                }
+                // Where to continue from once the palette has to be gone round again
+                this.currentTagColorIndex = (this.categoricalColors.indexOf(color) + 1) % this.categoricalColors.length;
 
                 // Create and add the label
                 const textL = new Text(linkString, { fontFamily: 'Arial', fontSize: 14, fill: this.textColor });
