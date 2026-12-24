@@ -8,7 +8,6 @@ const DEFAULT_SETTINGS: GraphLinkTypesPluginSettings = {
     tagNames: true,
     tagLegend: true,
     showArrows: true,
-    halfArrowheads: false,
 };
 
 // layout-change events come in bursts; one delayed lookup per burst is enough.
@@ -17,12 +16,8 @@ const RENDERER_BIND_DELAY = 250;
 // A graph view that has just been opened needs a moment before its renderer is ready. Give up after this many lookups.
 const MAX_BIND_ATTEMPTS = 40;
 
-// Like Obsidian's own graph renderer: stop asking for animation frames once nothing has moved for this many
-// frames, and look in this often instead.
-const IDLE_FRAMES = 60;
-const IDLE_POLL_MS = 100;
-
-// How often the labels are compared with the links the graph currently shows.
+// How often the arrows are compared with the links the graph currently shows. That happens while a frame is
+// drawn, so a graph that lies still costs nothing.
 const SYNC_INTERVAL_MS = 150;
 
 // Dataview reports every re-indexed file separately; let a burst of saves settle before re-checking link types.
@@ -84,17 +79,6 @@ class GraphLinkTypesSettingTab extends PluginSettingTab {
                     await this.plugin.saveSettings();
                     this.plugin.onSettingsChanged();
                 }));
-
-        new Setting(containerEl)
-            .setName('Half Arrowheads')
-            .setDesc('When two notes link to each other with different types, draw only the outer half of each arrowhead, so that the two lines are easier to tell apart.')
-            .addToggle(toggle => toggle
-                .setValue(this.plugin.settings.halfArrowheads)
-                .onChange(async (value) => {
-                    this.plugin.settings.halfArrowheads = value;
-                    await this.plugin.saveSettings();
-                    this.plugin.onSettingsChanged();
-                }));
     }
 }
 
@@ -113,16 +97,18 @@ export default class GraphLinkTypesPlugin extends Plugin {
     private refreshTimer: number | null = null;
     private pendingRefresh: Set<string> | null = new Set<string>(); // null means: every page
     private appliedSettings: GraphLinkTypesPluginSettings;
-    private pollTimer: number | null = null;
-    private idleFrames = 0;
     private lastSync = 0;
-    private inputEl: HTMLElement | null = null;
+    // Whether the arrows are drawn as part of the frames Obsidian draws (see hookIntoRenders)
+    private drawsWithObsidian = false;
+    private reportedDrawError = false;
 
     // Lifecycle method called when the plugin is loaded
     async onload(): Promise<void> {
 
         await this.loadSettings();
         this.addSettingTab(new GraphLinkTypesSettingTab(this.app, this));
+        // The theme turned over: every colour is drawn again
+        this.linkManager.onThemeChanged = () => this.requestDraw();
 
         // Try to get Dataview API — may not be ready yet if Dataview
         // loads after this plugin (class field initializers run before
@@ -151,7 +137,6 @@ export default class GraphLinkTypesPlugin extends Plugin {
 
     // Stop drawing on the current graph and take the labels down. For when its view is gone, or on unload.
     private dropRenderer(): void {
-        this.detachInput();
         this.cancelPendingWork();
         if (this.refreshTimer !== null) {
             window.clearTimeout(this.refreshTimer);
@@ -159,6 +144,7 @@ export default class GraphLinkTypesPlugin extends Plugin {
         }
         this.pendingRefresh = new Set<string>();
         if (this.currentRenderer) {
+            this.stopDrawingWithObsidian(this.currentRenderer);
             this.linkManager.destroyMap(this.currentRenderer);
             this.currentRenderer = null;
             this.linkManager.reset();
@@ -205,11 +191,11 @@ export default class GraphLinkTypesPlugin extends Plugin {
             if (this.currentRenderer) {
                 this.linkManager.refreshLinkTypes(this.currentRenderer, this.pendingRefresh, this.settings);
                 // Swapped labels still have to be placed
-                this.startLoop();
+                this.requestDraw();
             }
             this.pendingRefresh = new Set<string>();
         }, TYPE_REFRESH_DELAY);
-        this.startLoop();
+        this.requestDraw();
     }
 
     // Called after a setting is toggled
@@ -225,9 +211,9 @@ export default class GraphLinkTypesPlugin extends Plugin {
         } else if (previous.tagLegend !== this.settings.tagLegend) {
             this.linkManager.setLegendVisible(this.settings.tagLegend);
         }
-        // Showing or hiding names, or the shape of the arrowheads, changes every arrow, moved or not
+        // Showing or hiding names changes every arrow, moved or not
         this.linkManager.invalidate();
-        this.startLoop();
+        this.requestDraw();
     }
 
     async loadSettings() {
@@ -303,115 +289,108 @@ export default class GraphLinkTypesPlugin extends Plugin {
             // The labels were made for another graph, or for none yet: they cannot simply be moved over.
             this.dropRenderer();
             this.currentRenderer = newRenderer;
-            this.attachInput(newRenderer);
+            this.reportedDrawError = false;
+            this.drawsWithObsidian = this.hookIntoRenders(newRenderer);
         }
-        this.startLoop();
+        this.requestDraw();
     }
 
-    // Input on the graph means its view is about to move: wake the loop at once instead of on its next poll.
-    private wake = (): void => {
-        if (this.pollTimer !== null) {
-            window.clearTimeout(this.pollTimer);
-            this.pollTimer = null;
-            this.idleFrames = 0;
-            this.animationFrameId = requestAnimationFrame(this.tick);
+    // Draw the arrows as part of every frame Obsidian draws. Obsidian moves its notes and lines and draws them
+    // in one go, and asks for its next frame right there, so a loop of this plugin's own would always run after
+    // that in every frame, and what it moved would reach the screen a frame late. PIXI announces each frame
+    // just before drawing it: that is where the arrows are brought in step with what Obsidian just moved.
+    private hookIntoRenders(renderer: ObsidianRenderer): boolean {
+        const hook = renderer.px.renderer;
+        if (!hook || typeof hook.on !== 'function') {
+            return false;
+        }
+        hook.on('prerender', this.beforeRender);
+        return true;
+    }
+
+    private stopDrawingWithObsidian(renderer: ObsidianRenderer): void {
+        if (!this.drawsWithObsidian) {
+            return;
+        }
+        this.drawsWithObsidian = false;
+        const hook = renderer.px && renderer.px.renderer;
+        if (hook && typeof hook.off === 'function') {
+            hook.off('prerender', this.beforeRender);
+        }
+    }
+
+    // Runs inside Obsidian's render, after it has moved everything and before anything is drawn
+    private beforeRender = (): void => {
+        const renderer = this.currentRenderer;
+        if (!renderer) {
+            return;
+        }
+        // An exception here would surface in Obsidian's own frame, which then never asks for the next one
+        try {
+            const now = performance.now();
+
+            // Now and then, bring the arrows in line with the links the graph shows at the moment. They change
+            // with the filters, and whenever a local graph moves to another note. Only what differs is touched.
+            if (this.syncPending || now - this.lastSync >= SYNC_INTERVAL_MS) {
+                this.syncPending = false;
+                this.lastSync = now;
+                this.linkManager.syncLinks(renderer, renderer.links, this.settings);
+            }
+
+            // Move the arrows that need it
+            this.linkManager.update(renderer, this.settings);
+        } catch (error) {
+            if (!this.reportedDrawError) {
+                // Once per graph: this runs on every frame, and one report tells the story
+                this.reportedDrawError = true;
+                console.error('Graph Link Types could not draw its arrows', error);
+            }
         }
     };
 
-    // Obsidian puts a canvas over the graph view that collects its pointer and wheel input. Panning and
-    // zooming always begin with a press or a wheel event on it, so those two are enough to wake the loop;
-    // hovering does not move the graph and must not keep the loop awake.
-    private attachInput(renderer: ObsidianRenderer): void {
-        const inputEl = renderer.interactiveEl;
-        if (!inputEl) {
-            return;
-        }
-        inputEl.addEventListener('pointerdown', this.wake, { passive: true });
-        inputEl.addEventListener('wheel', this.wake, { passive: true });
-        this.inputEl = inputEl;
-    }
-
-    private detachInput(): void {
-        if (!this.inputEl) {
-            return;
-        }
-        this.inputEl.removeEventListener('pointerdown', this.wake);
-        this.inputEl.removeEventListener('wheel', this.wake);
-        this.inputEl = null;
-    }
-
-    
-    // Make sure the animation loop is running and that the labels get synced with the graph.
-    startLoop(): void {
+    // Make sure the arrows are drawn once more, and before that compared with the graph's links. For a change
+    // made by the plugin itself while the graph lies still: Obsidian is not about to draw a frame then. While
+    // the graph moves, the arrows are drawn with its frames anyway.
+    private requestDraw(): void {
         if (!this.currentRenderer) {
             return;
         }
         this.syncPending = true;
 
-        // Draw the next frame. A frame that is already pending is reused, never stacked upon.
-        this.scheduleTick();
+        // Ask for one frame. A frame that is already asked for counts; they are never stacked.
+        if (this.animationFrameId === null) {
+            this.animationFrameId = requestAnimationFrame(this.tick);
+        }
     }
 
-    // Make sure the loop is about to run: a pending frame or poll counts, and idle time is forgotten.
-    private scheduleTick(): void {
-        this.idleFrames = 0;
-        if (this.animationFrameId !== null || this.pollTimer !== null || !this.currentRenderer) {
+    // Draw the graph once, now; beforeRender() runs inside that
+    private tick = (): void => {
+        this.animationFrameId = null;
+        const renderer = this.currentRenderer;
+        if (!renderer) {
             return;
         }
-        this.animationFrameId = requestAnimationFrame(this.tick);
-    }
+        // The view may have been closed since this frame was asked for
+        if (!this.isObsidianRenderer(renderer)) {
+            this.dropRenderer();
+            return;
+        }
+        if (typeof renderer.px.render === 'function') {
+            renderer.px.render();
+        } else {
+            this.beforeRender();
+        }
+    };
 
-    // Stop the animation loop and drop any pending renderer lookup.
+    // Stop the frame asked for last and drop any pending renderer lookup.
     private cancelPendingWork(): void {
         if (this.animationFrameId !== null) {
             cancelAnimationFrame(this.animationFrameId);
             this.animationFrameId = null;
         }
-        if (this.pollTimer !== null) {
-            window.clearTimeout(this.pollTimer);
-            this.pollTimer = null;
-        }
         if (this.bindTimer !== null) {
             window.clearTimeout(this.bindTimer);
             this.bindTimer = null;
-        }
-    }
-
-
-    // One step of the animation loop: keep the labels in step with the graph.
-    private tick = (): void => {
-        // This frame has run; whatever schedules the next one starts from a clean slate
-        this.animationFrameId = null;
-        this.pollTimer = null;
-
-        const renderer = this.currentRenderer;
-        if (!renderer) {
-            return;
-        }
-
-        const now = performance.now();
-
-        // Now and then, bring the labels in line with the links the graph shows at the moment. They change
-        // with the filters, and whenever a local graph moves to another note. Only what differs is touched.
-        if (this.syncPending || now - this.lastSync >= SYNC_INTERVAL_MS) {
-            this.syncPending = false;
-            this.lastSync = now;
-            this.linkManager.syncLinks(renderer, renderer.links, this.settings);
-        }
-
-        // Move the arrows that need it; this reports whether anything was drawn.
-        if (this.linkManager.update(renderer, this.settings)) {
-            this.idleFrames = 0;
-        } else {
-            this.idleFrames++;
-        }
-
-        // Ask for the next frame while the graph is moving. Once it is still, look in occasionally instead:
-        // the graph may start moving again, or show other links.
-        if (this.idleFrames < IDLE_FRAMES) {
-            this.animationFrameId = requestAnimationFrame(this.tick);
-        } else {
-            this.pollTimer = window.setTimeout(this.tick, IDLE_POLL_MS);
         }
     }
 

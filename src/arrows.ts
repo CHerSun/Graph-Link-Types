@@ -23,8 +23,11 @@ export interface ArrowGeometry {
     // This link's own line, when it has one (Type Colors); otherwise its heads sit on Obsidian's line
     line: { x1: number; y1: number; x2: number; y2: number } | null;
     heads: ArrowHead[];
+    // The label: where its centre goes, and the angle it is turned by. At 0 it reads from left to right; the
+    // angle grows clockwise, as screen angles do.
     labelX: number;
     labelY: number;
+    labelRotation: number;
 }
 
 export interface ArrowLayout {
@@ -42,17 +45,34 @@ export interface ArrowLayout {
     shape: LinkShape;
     // Draw a line of this link's own, beside Obsidian's
     line: boolean;
-    // Draw only the outer half of the head. For a link whose opposite number has another type.
-    halfHead: boolean;
-    // Which of the two places the label takes when its opposite number needs the other one
-    labelAbove: boolean;
+    // What the label measures on the screen
+    labelWidth: number;
     labelHeight: number;
+    // How thick the plugin draws a line of its own, across
+    lineWidth: number;
 }
 
 // Notes and labels grow with the square root of the zoom; the arrow does the same to stay in proportion.
 const headLength = (zoom: number) => 9 * Math.sqrt(zoom);
 const headHalfWidth = (zoom: number) => 3.5 * Math.sqrt(zoom);
-const halfHeadHalfWidth = (zoom: number) => 4.5 * Math.sqrt(zoom);
+// A half head has half the area of a whole one, so it is made a little larger to carry the same weight
+const halfHeadLength = (zoom: number) => 10.5 * Math.sqrt(zoom);
+const halfHeadHalfWidth = (zoom: number) => 5.5 * Math.sqrt(zoom);
+// Between a line and the label that runs along beside it
+const labelGap = (zoom: number) => 3 * Math.sqrt(zoom);
+// Between the ends of the arrow and a label that runs along it
+const labelMargin = (zoom: number) => 2 * Math.sqrt(zoom);
+
+// The angle of a line, turned so that text along it reads from left to right and never lies upside down.
+// A vertical line reads upwards, whichever of its two angles it comes as.
+function upright(angle: number): number {
+    if (angle > Math.PI / 2) {
+        angle -= Math.PI;
+    } else if (angle <= -Math.PI / 2) {
+        angle += Math.PI;
+    }
+    return angle === Math.PI / 2 ? -Math.PI / 2 : angle;
+}
 
 export function layoutArrow(a: ArrowLayout): ArrowGeometry {
     const zoom = a.scale;
@@ -68,25 +88,30 @@ export function layoutArrow(a: ArrowLayout): ArrowGeometry {
         line: null,
         heads: [],
         labelX: (sx + tx) / 2,
-        // The label of a link whose opposite number has another type makes room for that one's label
-        labelY: (sy + ty) / 2 + (a.shape === LinkShape.MutualDifferent ? (a.labelAbove ? -1 : 1) * (a.labelHeight / 2 + 5 * Math.sqrt(zoom)) : 0),
+        labelY: (sy + ty) / 2,
+        labelRotation: 0,
     };
     if (a.shape === LinkShape.None || a.shape === LinkShape.MutualSameHidden) return geometry;
+
+    const bothEnds = a.shape === LinkShape.MutualSame;
+    const apart = a.shape === LinkShape.MutualDifferent;
 
     // Where the drawing starts and ends along the link: a little away from the notes
     const clearance = (a.line ? 1.5 : 1) * Math.sqrt(zoom);
     const from = a.sourceRadius + clearance, to = length - a.targetRadius - clearance;
-    const bothEnds = a.shape === LinkShape.MutualSame;
+
     // A link with a line of its own has it beside Obsidian's line. The two lines of a pair with different
     // types are put further apart than a single line, so that they can be told apart.
-    const offset = a.line ? (a.shape === LinkShape.MutualDifferent ? 3 : 1.5) * Math.sqrt(zoom) : 0;
+    const offset = a.line ? (apart ? 3 : 1.5) * Math.sqrt(zoom) : 0;
     const ox = nx * offset, oy = ny * offset;
 
     // A head shrinks on a short link, and is left out when there is no room for it
-    const headSize = Math.min(headLength(zoom), Math.max(0, (to - from) / (bothEnds ? 2.4 : 1.35)));
+    const headSize = Math.min((apart ? halfHeadLength : headLength)(zoom), Math.max(0, (to - from) / (bothEnds ? 2.4 : 1.35)));
     const hasHead = headSize >= 2.5 * Math.sqrt(zoom);
     if (hasHead) {
-        const half = a.halfHead && a.shape === LinkShape.MutualDifferent;
+        // Where two notes link to each other with different types, the head is only its outer half: a whole one
+        // would lie across the other line
+        const half = apart;
         const halfWidth = (half ? halfHeadHalfWidth : headHalfWidth)(zoom);
         // At the target, pointing at it
         geometry.heads.push({ x: sx + ux * to + ox, y: sy + uy * to + oy, dx: ux, dy: uy, ax: nx, ay: ny, length: headSize, halfWidth, half });
@@ -106,5 +131,31 @@ export function layoutArrow(a: ArrowLayout): ArrowGeometry {
             y2: sy + uy * (to - keepsClearOfHead) + oy,
         };
     }
+
+    // Which way the label reads along the line. One of a pair reads the way its own arrow points, which tells
+    // the two apart; the other one then reads upside down. A single label reads from left to right, as text should.
+    const angle = Math.atan2(dy, dx);
+    geometry.labelRotation = apart ? angle : upright(angle);
+    const rx = Math.cos(geometry.labelRotation), ry = Math.sin(geometry.labelRotation);
+    // The top of the text, as a direction across the line
+    const ax = ry, ay = -rx;
+
+    // Which side of the line the label lies on: a pair's label on the far side of its own line, away from the
+    // other one's; a single label above the text, as a caption. Either way it clears the link's own line where
+    // that lies on the same side, so that it never crosses a line.
+    const sideX = apart ? nx : ax, sideY = apart ? ny : ay;
+    const ownLineOnThatSide = a.line && sideX * nx + sideY * ny > 0;
+    const distance = (ownLineOnThatSide ? offset + a.lineWidth / 2 : 0) + labelGap(zoom) + a.labelHeight / 2;
+
+    // Where along the line: its middle, unless the label would reach into an arrowhead
+    const middle = Math.max(from, (from + to) / 2);
+    const start = from + labelMargin(zoom) + (bothEnds && hasHead ? headSize : 0);
+    const end = to - labelMargin(zoom) - (hasHead ? headSize : 0);
+    const along = end - start >= a.labelWidth
+        ? Math.min(Math.max(middle, start + a.labelWidth / 2), end - a.labelWidth / 2)
+        : middle;
+
+    geometry.labelX = sx + ux * along + sideX * distance;
+    geometry.labelY = sy + uy * along + sideY * distance;
     return geometry;
 }
