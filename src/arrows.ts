@@ -132,12 +132,10 @@ export function layoutArrow(a: ArrowLayout): ArrowGeometry {
         };
     }
 
-    // A label rests on its line the way text rests on its baseline: its bottom towards the line. A single label
-    // lies above the line and so reads from left to right, as text should. The label of a pair lies on the far
-    // side of its own line, away from the other one's, and so reads the other way along the link: one of the
-    // two then reads upside down.
+    // Which way the label reads along the line: from left to right, as text should. A label never lies upside
+    // down, whoever it belongs to: text turned more than a quarter turn is hard to read. A vertical link reads upwards.
     const angle = Math.atan2(dy, dx);
-    geometry.labelRotation = apart ? (angle > 0 ? angle - Math.PI : angle + Math.PI) : upright(angle);
+    geometry.labelRotation = upright(angle);
     const rx = Math.cos(geometry.labelRotation), ry = Math.sin(geometry.labelRotation);
     // The top of the text, as a direction across the line
     const ax = ry, ay = -rx;
