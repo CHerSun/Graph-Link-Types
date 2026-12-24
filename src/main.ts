@@ -18,6 +18,9 @@ const DEFAULT_SETTINGS: GraphLinkTypesPluginSettings = {
 // layout-change events come in bursts; one delayed lookup per burst is enough.
 const RENDERER_BIND_DELAY = 250;
 
+// A graph view that has just been opened needs a moment before its renderer is ready. Give up after this many lookups.
+const MAX_BIND_ATTEMPTS = 40;
+
 // Dataview reports every re-indexed file separately; let a burst of saves settle before re-checking link types.
 const TYPE_REFRESH_DELAY = 500;
 
@@ -79,6 +82,7 @@ export default class GraphLinkTypesPlugin extends Plugin {
     linkManager = new LinkManager();
     indexReady = false;
     private bindTimer: number | null = null;
+    private bindAttempts = 0;
     private syncPending = false;
     private refreshTimer: number | null = null;
     private pendingRefresh: Set<string> | null = new Set<string>(); // null means: every page
@@ -229,6 +233,12 @@ export default class GraphLinkTypesPlugin extends Plugin {
         // pending frame and then wait on a poll of its own; an event arriving during that wait had
         // nothing to cancel and started an animation loop of its own when its poll found a renderer,
         // so loops piled up over the session and every one of them redrew the graph each frame.
+        this.bindAttempts = 0;
+        this.scheduleBind();
+    }
+
+    // Look for the graph view a little later; events that arrive within the delay share this one lookup.
+    private scheduleBind(): void {
         if (this.bindTimer !== null) {
             window.clearTimeout(this.bindTimer);
         }
@@ -238,12 +248,23 @@ export default class GraphLinkTypesPlugin extends Plugin {
         }, RENDERER_BIND_DELAY);
     }
 
+    // Whether any graph view is open, ready or not
+    private hasGraphView(): boolean {
+        return this.app.workspace.getLeavesOfType('graph').length > 0
+            || this.app.workspace.getLeavesOfType('localgraph').length > 0;
+    }
+
     checkAndUpdateRenderer(): void {
         const newRenderer = this.findRenderer();
         if (!newRenderer) {
             this.dropRenderer();
+            // A graph view that is still opening does not have its stage yet: look again, but give up eventually.
+            if (this.hasGraphView() && this.bindAttempts++ < MAX_BIND_ATTEMPTS) {
+                this.scheduleBind();
+            }
             return;
         }
+        this.bindAttempts = 0;
         newRenderer.px.stage.sortableChildren = true;
         if (newRenderer !== this.currentRenderer) {
             // The labels were made for another graph, or for none yet: they cannot simply be moved over.
