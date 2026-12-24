@@ -33,9 +33,14 @@ export interface ObsidianRenderer {
             removeChild: (child: any) => void;
             children: any[];
         };
+        // PIXI's renderer. It announces every frame just before drawing it.
+        renderer?: {
+            on(event: 'prerender', handler: () => void): unknown;
+            off(event: 'prerender', handler: () => void): void;
+        };
+        // Draws one frame
+        render?(): void;
     };
-    // The canvas Obsidian lays over the graph view; pointer and wheel input on the graph lands on it
-    interactiveEl?: HTMLElement;
     links: any[];
     nodeScale: number;
     panX: number;

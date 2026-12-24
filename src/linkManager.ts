@@ -12,6 +12,8 @@ export class LinkManager {
     linksMap: Map<string, GltLink>;
     private themeObserver: MutationObserver;
     private themeDebounceTimer: number | null = null;
+    // Told when the theme turned over, since every colour is drawn again then and a frame is needed for that
+    onThemeChanged?: () => void;
     // Pages fetched from Dataview during the current pass, so a note that links to many others costs one lookup.
     private pageCache: Map<string, object | null> = new Map<string, object | null>();
     // The view the labels were last drawn for; while it and a link's endpoints stay the same, that link is skipped
@@ -79,6 +81,7 @@ export class LinkManager {
                 if (currentStyleSheetHref) {
                     lastStyleSheetHref = currentStyleSheetHref;
                 }
+                this.onThemeChanged?.();
             }
         };
         // Take the theme as it is right now: PIXI throws if a label is created before its colour is known.
