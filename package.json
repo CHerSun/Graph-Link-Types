@@ -1,6 +1,6 @@
 {
 	"name": "graph-link-types",
-	"version": "0.5.0",
+	"version": "0.5.1",
 	"description": "Link types for Obsidian graph view.",
 	"main": "main.js",
 	"scripts": {
