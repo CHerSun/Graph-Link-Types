@@ -2,6 +2,7 @@
 import { ObsidianRenderer, ObsidianLink, GltLink, DataviewLinkType, GltLegendGraphic, LinkShape, GraphLinkTypesPluginSettings, ignorePointerEvents } from 'src/types';
 import { layoutArrow } from 'src/arrows';
 import type { ArrowGeometry } from 'src/arrows';
+import { legibleColor } from 'src/colours';
 
 import { Text, TextStyle , Graphics, Color}  from 'pixi.js';
 // @ts-ignore
@@ -19,6 +20,9 @@ export class LinkManager {
     // The view the labels were last drawn for; while it and a link's endpoints stay the same, that link is skipped
     private view = { panX: NaN, panY: NaN, scale: NaN, nodeScale: NaN };
     private drawnTextColor: string | undefined;
+    // The theme the types' colours were last made legible for, and what each of them came to on it
+    private drawnTheme: string | undefined;
+    private shownColors: Map<number, number> = new Map<number, number>();
     private dirty = false;
     api: any = null;
     currentTheme : string;
@@ -263,7 +267,7 @@ export class LinkManager {
         const textStyle: TextStyle = new TextStyle({
             fontFamily: 'Arial',
             fontSize: 36,
-            fill: gltLink.colored ? gltLink.color : this.textColor
+            fill: gltLink.colored ? this.shownColor(gltLink.color) : this.textColor
         });
         // Create new text node
         const text: Text = new Text(gltLink.linkType, textStyle);
@@ -383,6 +387,20 @@ export class LinkManager {
         return false;
     }
 
+    // The colour a type is shown in on the theme in use: its palette colour, unless that would get lost on
+    // the background (see legibleColor). Worked out once per colour and theme.
+    private shownColor(color: number | undefined): number {
+        if (color === undefined) {
+            return 0xFFFFFF;
+        }
+        let shown = this.shownColors.get(color);
+        if (shown === undefined) {
+            shown = legibleColor(color, this.currentTheme === 'theme-dark');
+            this.shownColors.set(color, shown);
+        }
+        return shown;
+    }
+
     // Stack the entries of the legend one under another from the top, and remember where the next one goes
     private layoutLegend(): void {
         this.yOffset = 5;
@@ -393,7 +411,7 @@ export class LinkManager {
             // The line starts after the text, a little below it
             const lineStartX = this.xOffset + text.width + this.spaceBetweenTextAndLine;
             line.clear();
-            line.lineStyle(2, legendGraphic.color, 1);
+            line.lineStyle(2, this.shownColor(legendGraphic.color), 1);
             line.moveTo(lineStartX, this.yOffset + (this.lineHeight / 2));
             line.lineTo(lineStartX + this.lineLength, this.yOffset + (this.lineHeight / 2));
             this.yOffset += this.lineHeight;
@@ -433,6 +451,13 @@ export class LinkManager {
             view.scale = renderer.scale;
             view.nodeScale = renderer.nodeScale;
         }
+        // The theme turned over: the colours are made legible for the new one, and the legend drawn again
+        const themeChanged = this.currentTheme !== this.drawnTheme;
+        if (themeChanged) {
+            this.drawnTheme = this.currentTheme;
+            this.shownColors.clear();
+            this.layoutLegend();
+        }
         const colorChanged = this.textColor !== this.drawnTextColor;
         if (colorChanged) {
             this.drawnTextColor = this.textColor;
@@ -440,7 +465,7 @@ export class LinkManager {
                 legendGraphic.legendText.style.fill = this.textColor;
             });
         }
-        const redrawAll = this.dirty || viewChanged || colorChanged;
+        const redrawAll = this.dirty || viewChanged || colorChanged || themeChanged;
         this.dirty = false;
 
         let drawn = false;
@@ -498,8 +523,8 @@ export class LinkManager {
             if (text && text.parent === stage) {
                 text.x = geometry.labelX;
                 text.y = geometry.labelY;
-                if (colorChanged) {
-                    text.style.fill = gltLink.colored ? (gltLink.color ?? 0xFFFFFF) : this.textColor;
+                if (colorChanged || themeChanged) {
+                    text.style.fill = gltLink.colored ? this.shownColor(gltLink.color) : this.textColor;
                 }
                 if (!settings.tagNames) {
                     text.alpha = 0.0;
@@ -520,7 +545,7 @@ export class LinkManager {
     // Draw a link's arrow: its own line if it has one, and its heads
     private drawArrow(graphics: Graphics, gltLink: GltLink, geometry: ArrowGeometry, renderer: ObsidianRenderer): void {
         graphics.clear(); // Clear the previous drawing to prepare for the update
-        const color = gltLink.colored ? (gltLink.color ?? 0xFFFFFF) : this.textColor;
+        const color = gltLink.colored ? this.shownColor(gltLink.color) : this.textColor;
         if (geometry.line) {
             graphics.lineStyle(3 / Math.sqrt(renderer.nodeScale), color, 0.6);
             graphics.moveTo(geometry.line.x1, geometry.line.y1); // Move to the starting point of the line (source node)
