@@ -7,9 +7,22 @@ interface TakesNoPointerEvents {
 }
 
 // Have an object the plugin adds to the graph take no part in pointer events. Without this, every such
-// object swallows presses that land on it (see LinkManager.initializeLinkText).
+// object swallows presses that land on it (see LinkManager.putUp).
 export function ignorePointerEvents(object: object): void {
     (object as TakesNoPointerEvents).eventMode = 'none';
+}
+
+export interface GraphLinkTypesPluginSettings {
+    // Colour each link's line and label by its type, and show the legend
+    tagColors: boolean;
+    // Show the type names
+    tagNames: boolean;
+    // Show the legend that goes with Type Colors
+    tagLegend: boolean;
+    // Draw an arrowhead where each link points, whether or not colours are on
+    showArrows: boolean;
+    // For links that go both ways with different types: draw only the outer half of each arrowhead
+    halfArrowheads: boolean;
 }
 
 export interface ObsidianRenderer {
@@ -30,25 +43,21 @@ export interface ObsidianRenderer {
     scale: number;
 }
 
+interface GraphNode {
+    id: string;
+    x: number;
+    y: number;
+    weight: number;
+    text: {
+        alpha: number;
+    };
+    // Obsidian's own measure of the note, from which its radius follows
+    getSize?: () => number;
+}
+
 export interface ObsidianLink {
-    source: {
-        id: string;
-        x: number;
-        y: number;
-        weight: number;
-        text: {
-            alpha: number;
-        }
-    };
-    target: {
-        id: string;
-        x: number;
-        y: number;
-        weight: number;
-        text: {
-            alpha: number;
-        }
-    };
+    source: GraphNode;
+    target: GraphNode;
 }
 
 // Define the enum outside the class
@@ -60,27 +69,39 @@ export enum DataviewLinkType {
     Other
 }
 
-// Define a numeric enum for link statuses
-export enum LinkPair {
+// What a link looks like on the graph. That depends on whether the same two notes are linked the other way too.
+export enum LinkShape {
+    // The link has no type, or goes from a note to itself: nothing is drawn
     None,
-    First,
-    Second,
+    // One arrow from the source to the target, with a label
+    Single,
+    // Both notes link to each other with the same type: one line with a head at each end and one label,
+    // drawn by this one of the two
+    MutualSame,
+    // The other link of such a pair: its opposite number draws for both
+    MutualSameHidden,
+    // Both notes link to each other with different types: each draws its own line and label
+    MutualDifferent,
 }
 
 export interface GltLink {
     obsidianLink: ObsidianLink;
-    pairStatus: LinkPair;
     // Dataview property that links the source to the target; null when no property does
     linkType: string | null;
+    shape: LinkShape;
+    // The line and the label take the colour of the link's type (Type Colors)
+    colored: boolean;
     pixiText: Text | null;
+    // The line, and the arrowheads whether or not there is a line
     pixiGraphics: Graphics | null;
     // Stroke colour of pixiGraphics when Type Colors is on
     color: number | undefined;
-    // What the label was last drawn for; a link whose endpoints and label alphas still match is skipped
-    sourceX: number | null;
-    sourceY: number | null;
-    targetX: number | null;
-    targetY: number | null;
+    // What the arrow was last drawn for; a link whose endpoints and label alphas still match is skipped.
+    // NaN until it has been drawn once.
+    sourceX: number;
+    sourceY: number;
+    targetX: number;
+    targetY: number;
     sourceAlpha: number;
     targetAlpha: number;
 }

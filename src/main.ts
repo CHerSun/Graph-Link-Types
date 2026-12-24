@@ -1,18 +1,14 @@
 import { Plugin, Notice , App, PluginSettingTab, Setting} from 'obsidian';
 import { getAPI } from 'obsidian-dataview';
-import { ObsidianRenderer } from 'src/types';
+import { ObsidianRenderer, GraphLinkTypesPluginSettings } from 'src/types';
 import { LinkManager } from 'src/linkManager';
-
-export interface GraphLinkTypesPluginSettings {
-    tagColors: boolean;
-    tagNames: boolean;
-    tagLegend: boolean;
-}
 
 const DEFAULT_SETTINGS: GraphLinkTypesPluginSettings = {
     tagColors: false, // By default, the feature is enabled
     tagNames: true,
     tagLegend: true,
+    showArrows: true,
+    halfArrowheads: false,
 };
 
 // layout-change events come in bursts; one delayed lookup per burst is enough.
@@ -74,6 +70,28 @@ class GraphLinkTypesSettingTab extends PluginSettingTab {
                 .setValue(this.plugin.settings.tagLegend)
                 .onChange(async (value) => {
                     this.plugin.settings.tagLegend = value;
+                    await this.plugin.saveSettings();
+                    this.plugin.onSettingsChanged();
+                }));
+
+        new Setting(containerEl)
+            .setName('Arrowheads')
+            .setDesc('Draw an arrowhead where each link points, whether Type Colors is on or not. Two notes that link to each other with the same type get one line with a head at each end.')
+            .addToggle(toggle => toggle
+                .setValue(this.plugin.settings.showArrows)
+                .onChange(async (value) => {
+                    this.plugin.settings.showArrows = value;
+                    await this.plugin.saveSettings();
+                    this.plugin.onSettingsChanged();
+                }));
+
+        new Setting(containerEl)
+            .setName('Half Arrowheads')
+            .setDesc('When two notes link to each other with different types, draw only the outer half of each arrowhead, so that the two lines are easier to tell apart.')
+            .addToggle(toggle => toggle
+                .setValue(this.plugin.settings.halfArrowheads)
+                .onChange(async (value) => {
+                    this.plugin.settings.halfArrowheads = value;
                     await this.plugin.saveSettings();
                     this.plugin.onSettingsChanged();
                 }));
@@ -185,7 +203,7 @@ export default class GraphLinkTypesPlugin extends Plugin {
         this.refreshTimer = window.setTimeout(() => {
             this.refreshTimer = null;
             if (this.currentRenderer) {
-                this.linkManager.refreshLinkTypes(this.currentRenderer, this.pendingRefresh, this.settings.tagColors, this.settings.tagLegend);
+                this.linkManager.refreshLinkTypes(this.currentRenderer, this.pendingRefresh, this.settings);
                 // Swapped labels still have to be placed
                 this.startLoop();
             }
@@ -201,13 +219,13 @@ export default class GraphLinkTypesPlugin extends Plugin {
         if (!this.currentRenderer) {
             return;
         }
-        if (previous.tagColors !== this.settings.tagColors) {
-            // Coloured lines and the legend are made per link, so this one toggle rebuilds the labels
+        if (previous.tagColors !== this.settings.tagColors || previous.showArrows !== this.settings.showArrows) {
+            // Lines and arrowheads are made per link, so these two toggles rebuild them
             this.linkManager.destroyMap(this.currentRenderer);
         } else if (previous.tagLegend !== this.settings.tagLegend) {
             this.linkManager.setLegendVisible(this.settings.tagLegend);
         }
-        // Showing or hiding names changes every label, moved or not
+        // Showing or hiding names, or the shape of the arrowheads, changes every arrow, moved or not
         this.linkManager.invalidate();
         this.startLoop();
     }
@@ -378,11 +396,11 @@ export default class GraphLinkTypesPlugin extends Plugin {
         if (this.syncPending || now - this.lastSync >= SYNC_INTERVAL_MS) {
             this.syncPending = false;
             this.lastSync = now;
-            this.linkManager.syncLinks(renderer, renderer.links, this.settings.tagColors, this.settings.tagLegend);
+            this.linkManager.syncLinks(renderer, renderer.links, this.settings);
         }
-        
-        // Move the labels that need it; this reports whether anything was drawn.
-        if (this.linkManager.update(renderer, this.settings.tagNames)) {
+
+        // Move the arrows that need it; this reports whether anything was drawn.
+        if (this.linkManager.update(renderer, this.settings)) {
             this.idleFrames = 0;
         } else {
             this.idleFrames++;

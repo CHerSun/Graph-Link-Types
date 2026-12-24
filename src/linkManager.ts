@@ -1,5 +1,7 @@
 
-import { ObsidianRenderer, ObsidianLink, LinkPair, GltLink, DataviewLinkType , GltLegendGraphic, ignorePointerEvents } from 'src/types';
+import { ObsidianRenderer, ObsidianLink, GltLink, DataviewLinkType, GltLegendGraphic, LinkShape, GraphLinkTypesPluginSettings, ignorePointerEvents } from 'src/types';
+import { layoutArrow } from 'src/arrows';
+import type { ArrowGeometry } from 'src/arrows';
 
 import { Text, TextStyle , Graphics, Color}  from 'pixi.js';
 // @ts-ignore
@@ -128,148 +130,244 @@ export class LinkManager {
         }
     }
 
-    addLink(renderer: ObsidianRenderer, obLink: ObsidianLink, tagColors: boolean, tagLegend: boolean): void {
-        const key = this.generateKey(obLink.source.id, obLink.target.id);
-        const reverseKey = this.generateKey(obLink.target.id, obLink.source.id);
-        const pairStatus = (obLink.source.id !== obLink.target.id) && this.linksMap.has(reverseKey) ? LinkPair.Second : LinkPair.None;
-        // Look the type up once: it is the text of the label and the key into the legend
-        const linkType = this.getMetadataKeyForLink(obLink.source.id, obLink.target.id);
-        const line = tagColors ? this.initializeLinkGraphics(renderer, obLink, linkType, tagLegend) : null;
-        const newLink: GltLink = {
-            obsidianLink: obLink,
-            pairStatus: pairStatus,
-            linkType: linkType,
-            pixiText: this.initializeLinkText(renderer, obLink, linkType, pairStatus),
-            pixiGraphics: line ? line.graphics : null,
-            color: line ? line.color : undefined,
-            sourceX: NaN, sourceY: NaN, targetX: NaN, targetY: NaN, // never drawn yet
-            sourceAlpha: 0, targetAlpha: 0,
-        };
+    // ---------------------------------------------------------------------------------------------
+    // Keeping what is drawn in step with the links
+    // ---------------------------------------------------------------------------------------------
 
-        this.linksMap.set(key, newLink);
-
-        if ((obLink.source.id !== obLink.target.id) && this.linksMap.has(reverseKey)) {
-            const reverseLink = this.linksMap.get(reverseKey);
-            if (reverseLink) {
-                reverseLink.pairStatus = LinkPair.First;
-            }
-        }
-    }
-
-    removeLink(renderer: ObsidianRenderer, link: ObsidianLink): void {
-        const key = this.generateKey(link.source.id, link.target.id);
-        const reverseKey = this.generateKey(link.target.id, link.source.id);
-
-        const gltLink = this.linksMap.get(key);
-        // Nothing is ever a child of "undefined", so a renderer without a stage removes nothing
-        const stage = renderer.px ? renderer.px.stage : undefined;
-
-        if (gltLink && gltLink.pixiText && gltLink.pixiText.parent === stage) {
-            stage.removeChild(gltLink.pixiText);
-            gltLink.pixiText.destroy();
-        }
-
-        if (gltLink && gltLink.pixiGraphics && gltLink.pixiGraphics.parent === stage) {
-            stage.removeChild(gltLink.pixiGraphics);
-            gltLink.pixiGraphics.destroy();
-        }
-
-        let colorKey = gltLink?.pixiText?.text?.replace(/\r?\n/g, "");
-        if (colorKey) {
-            if (this.tagColors.has(colorKey)) {
-                const legendGraphic = this.tagColors.get(colorKey);
-                if (legendGraphic) {
-                    legendGraphic.nUsing -= 1;
-                    if (legendGraphic.nUsing < 1) {
-                        if (legendGraphic.legendText.parent === stage) {
-                            stage.removeChild(legendGraphic.legendText);
-                            legendGraphic.legendText.destroy();
-                        }
-                        if (legendGraphic.legendGraphics.parent === stage) {
-                            stage.removeChild(legendGraphic.legendGraphics);
-                            legendGraphic.legendGraphics.destroy();
-                        }
-                        this.tagColors.delete(colorKey);
-                        // The entries that remain close ranks
-                        this.layoutLegend();
-                    }
-                }
-            }
-        }
-
-        this.linksMap.delete(key);
-
-        const reverseLink = this.linksMap.get(reverseKey);
-        if (reverseLink && reverseLink.pairStatus !== LinkPair.None) {
-            reverseLink.pairStatus = LinkPair.None;
-        }
-    }
-
-    // Bring the labels in line with the links the graph shows right now: add the ones that appeared
-    // and take down the ones that went. Labels that are still wanted are left alone.
-    syncLinks(renderer: ObsidianRenderer, currentLinks: ObsidianLink[], tagColors: boolean, tagLegend: boolean): void {
+    // Bring what is drawn in line with the links the graph shows right now: put up what appeared and take
+    // down what went. Links that are still there keep what they have.
+    syncLinks(renderer: ObsidianRenderer, currentLinks: ObsidianLink[], settings: GraphLinkTypesPluginSettings): void {
         if (!renderer.px || !renderer.px.stage) return;
         this.pageCache.clear();
         const currentKeys = new Set<string>();
+        const settled = new Set<string>();
         for (const link of currentLinks) {
             // A broken link can have no source or target
             if (!link || !link.source || !link.target) continue;
             const key = this.generateKey(link.source.id, link.target.id);
             currentKeys.add(key);
             if (!this.linksMap.has(key)) {
-                this.addLink(renderer, link, tagColors, tagLegend);
+                this.linksMap.set(key, {
+                    obsidianLink: link,
+                    // Look the type up once: it is the text of the label and the key into the legend
+                    linkType: this.getMetadataKeyForLink(link.source.id, link.target.id),
+                    shape: LinkShape.None,
+                    colored: false,
+                    pixiText: null,
+                    pixiGraphics: null,
+                    color: undefined,
+                    sourceX: NaN, sourceY: NaN, targetX: NaN, targetY: NaN, // never drawn yet
+                    sourceAlpha: 0, targetAlpha: 0,
+                });
+                // What a link looks like also depends on whether its opposite number is on the graph
+                this.settle(renderer, key, settings, settled);
             }
         }
         this.linksMap.forEach((gltLink, key) => {
             if (!currentKeys.has(key)) {
-                this.removeLink(renderer, gltLink.obsidianLink);
+                const { source, target } = gltLink.obsidianLink;
+                const partnerKey = this.generateKey(target.id, source.id);
+                this.takeDown(renderer, gltLink);
+                this.linksMap.delete(key);
+                // The opposite number, if any, is on its own now
+                this.settle(renderer, partnerKey, settings, settled);
             }
         });
         this.pageCache.clear();
     }
 
     // Re-read the types of the links that start in one of the given pages (in every page if
-    // "sources" is null) and swap the label of the ones whose type changed.
-    refreshLinkTypes(renderer: ObsidianRenderer, sources: Set<string> | null, tagColors: boolean, tagLegend: boolean): void {
+    // "sources" is null), and redraw the ones whose type changed, together with their opposite numbers.
+    refreshLinkTypes(renderer: ObsidianRenderer, sources: Set<string> | null, settings: GraphLinkTypesPluginSettings): void {
         if (!renderer.px || !renderer.px.stage) return;
         this.pageCache.clear();
         const changed = new Set<string>();
         this.linksMap.forEach((gltLink, key) => {
             const { source, target } = gltLink.obsidianLink;
             if (sources && !sources.has(source.id)) return;
-            if (this.getMetadataKeyForLink(source.id, target.id) !== gltLink.linkType) {
+            const linkType = this.getMetadataKeyForLink(source.id, target.id);
+            if (linkType !== gltLink.linkType) {
+                gltLink.linkType = linkType;
                 changed.add(key);
             }
         });
-        const done = new Set<string>();
+        const settled = new Set<string>();
         for (const key of changed) {
-            if (done.has(key)) continue;
-            const gltLink = this.linksMap.get(key);
-            if (!gltLink) continue;
-            const link = gltLink.obsidianLink;
-            // The label of a mutual link is placed relative to its partner: redo both, in that order
-            const partnerKey = this.generateKey(link.target.id, link.source.id);
-            const partner = link.source.id !== link.target.id ? this.linksMap.get(partnerKey) : undefined;
-            if (partner) {
-                this.removeLink(renderer, partner.obsidianLink);
-            }
-            this.removeLink(renderer, link);
-            if (partner) {
-                this.addLink(renderer, partner.obsidianLink, tagColors, tagLegend);
-                done.add(partnerKey);
-            }
-            this.addLink(renderer, link, tagColors, tagLegend);
-            done.add(key);
+            this.settle(renderer, key, settings, settled);
         }
         this.pageCache.clear();
     }
 
-    // Show or hide the legend that Type Colors draws on the graph
-    setLegendVisible(visible: boolean): void {
-        this.tagColors.forEach((legendGraphic) => {
-            legendGraphic.legendText.alpha = visible ? 1 : 0;
-            legendGraphic.legendGraphics.alpha = visible ? 1 : 0;
+    // Decide afresh what a link looks like, and its opposite number if it has one, and rebuild both: each of
+    // the two depends on the other. "settled" spares the partner a second rebuild.
+    private settle(renderer: ObsidianRenderer, key: string, settings: GraphLinkTypesPluginSettings, settled: Set<string>): void {
+        const gltLink = this.linksMap.get(key);
+        if (!gltLink || settled.has(key)) return;
+        const { source, target } = gltLink.obsidianLink;
+        const pair: GltLink[] = [gltLink];
+        if (source.id !== target.id) {
+            const partner = this.linksMap.get(this.generateKey(target.id, source.id));
+            if (partner) {
+                pair.push(partner);
+            }
+        }
+        for (const link of pair) {
+            this.takeDown(renderer, link);
+        }
+        for (const link of pair) {
+            link.shape = this.shapeOf(link);
+            this.putUp(renderer, link, settings);
+            settled.add(this.generateKey(link.obsidianLink.source.id, link.obsidianLink.target.id));
+        }
+    }
+
+    // What a link looks like. Two notes that link to each other with one and the same type get a single line
+    // and a single label; which of the two draws them must not depend on which of them the graph listed first.
+    private shapeOf(gltLink: GltLink): LinkShape {
+        if (gltLink.linkType === null) return LinkShape.None;
+        const { source, target } = gltLink.obsidianLink;
+        // A link from a note to itself has nowhere to be drawn
+        if (source.id === target.id) return LinkShape.None;
+        const partner = this.linksMap.get(this.generateKey(target.id, source.id));
+        if (!partner || partner.linkType === null) return LinkShape.Single;
+        if (partner.linkType !== gltLink.linkType) return LinkShape.MutualDifferent;
+        return source.id < target.id ? LinkShape.MutualSame : LinkShape.MutualSameHidden;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Putting things on the graph, and taking them off
+    // ---------------------------------------------------------------------------------------------
+
+    // Put a link's label and arrow on the graph
+    private putUp(renderer: ObsidianRenderer, gltLink: GltLink, settings: GraphLinkTypesPluginSettings): void {
+        if (gltLink.shape === LinkShape.None || gltLink.shape === LinkShape.MutualSameHidden || gltLink.linkType === null) return;
+        const stage = renderer.px.stage;
+
+        // What goes up here has not been drawn yet, whatever the link looked like before
+        gltLink.sourceX = NaN;
+        gltLink.sourceY = NaN;
+        gltLink.targetX = NaN;
+        gltLink.targetY = NaN;
+        gltLink.sourceAlpha = 0;
+        gltLink.targetAlpha = 0;
+
+        if (settings.tagColors) {
+            gltLink.colored = true;
+            gltLink.color = this.claimLegendEntry(renderer, gltLink.linkType, settings.tagLegend);
+        }
+
+        // Define the style for the text. With Type Colors the label takes the colour of its link.
+        const textStyle: TextStyle = new TextStyle({
+            fontFamily: 'Arial',
+            fontSize: 36,
+            fill: gltLink.colored ? gltLink.color : this.textColor
         });
+        // Create new text node
+        const text: Text = new Text(gltLink.linkType, textStyle);
+        text.zIndex = 1;
+        text.anchor.set(0.5, 0.5);
+        // Obsidian's stage is an interactive "static" container, and PIXI hands that mode down to everything
+        // added to it. An object that merely contains the pointer then counts as a hit and ends the search,
+        // so the note under a label never received the press and could not be clicked. Take no pointer events.
+        ignorePointerEvents(text);
+        stage.addChild(text);
+        gltLink.pixiText = text;
+
+        // The arrow. With Type Colors it is a line of its own, beside Obsidian's, with a head at its end.
+        // Without it, only the heads, on Obsidian's line, so that the direction can still be seen.
+        if (settings.tagColors || settings.showArrows) {
+            const graphics = new Graphics();
+            graphics.zIndex = 0;
+            ignorePointerEvents(graphics); // see the label above
+            stage.addChild(graphics);
+            gltLink.pixiGraphics = graphics;
+        }
+    }
+
+    // Take a link's label and arrow off the graph, and give its colour back
+    private takeDown(renderer: ObsidianRenderer, gltLink: GltLink): void {
+        // Nothing is ever a child of "undefined", so a renderer without a stage removes nothing
+        const stage = renderer.px ? renderer.px.stage : undefined;
+        if (gltLink.pixiText) {
+            if (gltLink.pixiText.parent === stage) {
+                stage.removeChild(gltLink.pixiText);
+                gltLink.pixiText.destroy();
+            }
+            gltLink.pixiText = null;
+        }
+        if (gltLink.pixiGraphics) {
+            if (gltLink.pixiGraphics.parent === stage) {
+                stage.removeChild(gltLink.pixiGraphics);
+                gltLink.pixiGraphics.destroy();
+            }
+            gltLink.pixiGraphics = null;
+        }
+        if (gltLink.colored && gltLink.linkType !== null) {
+            this.releaseLegendEntry(renderer, gltLink.linkType);
+        }
+        gltLink.colored = false;
+        gltLink.color = undefined;
+    }
+
+    // The colour of a type, and its entry in the legend the first time the type is used
+    private claimLegendEntry(renderer: ObsidianRenderer, linkType: string, legendVisible: boolean): number {
+        const existing = this.tagColors.get(linkType);
+        if (existing) {
+            existing.nUsing += 1;
+            return existing.color;
+        }
+        // A colour that a type still on the graph has is not given to a second type
+        let color = this.categoricalColors.find((candidate) => !this.colourInUse(candidate));
+        if (color === undefined) {
+            // Every colour is in use: go round again
+            color = this.categoricalColors[this.currentTagColorIndex];
+        }
+        // Where to continue from once the palette has to be gone round again
+        this.currentTagColorIndex = (this.categoricalColors.indexOf(color) + 1) % this.categoricalColors.length;
+
+        // Create and add the label
+        const text = new Text(linkType, { fontFamily: 'Arial', fontSize: 14, fill: this.textColor });
+        text.x = this.xOffset;
+        ignorePointerEvents(text); // see putUp
+        renderer.px.stage.addChild(text);
+
+        const line = new Graphics();
+        ignorePointerEvents(line); // see putUp
+        renderer.px.stage.addChild(line);
+
+        if (!legendVisible) {
+            line.alpha = 0.0;
+            text.alpha = 0.0;
+        }
+        this.tagColors.set(linkType, {
+            color: color,
+            legendText: text,
+            legendGraphics: line,
+            nUsing: 1, // this link is using it
+        });
+        this.layoutLegend();
+        return color;
+    }
+
+    // Give back the colour of a type. Its legend entry goes once nothing uses it.
+    private releaseLegendEntry(renderer: ObsidianRenderer, linkType: string): void {
+        const legendGraphic = this.tagColors.get(linkType);
+        if (!legendGraphic) return;
+        legendGraphic.nUsing -= 1;
+        if (legendGraphic.nUsing >= 1) return;
+        // Nothing is ever a child of "undefined", so a renderer without a stage removes nothing
+        const stage = renderer.px ? renderer.px.stage : undefined;
+        if (legendGraphic.legendText.parent === stage) {
+            stage.removeChild(legendGraphic.legendText);
+            legendGraphic.legendText.destroy();
+        }
+        if (legendGraphic.legendGraphics.parent === stage) {
+            stage.removeChild(legendGraphic.legendGraphics);
+            legendGraphic.legendGraphics.destroy();
+        }
+        this.tagColors.delete(linkType);
+        // The entries that remain close ranks
+        this.layoutLegend();
     }
 
     // Whether a type on the graph is shown in this colour
@@ -286,32 +384,40 @@ export class LinkManager {
     private layoutLegend(): void {
         this.yOffset = 5;
         this.tagColors.forEach((legendGraphic) => {
-            legendGraphic.legendText.y = this.yOffset;
-            // The line starts after the text
-            const lineStartX = this.xOffset + legendGraphic.legendText.width + this.spaceBetweenTextAndLine;
+            const text = legendGraphic.legendText;
             const line = legendGraphic.legendGraphics;
+            text.y = this.yOffset;
+            // The line starts after the text, a little below it
+            const lineStartX = this.xOffset + text.width + this.spaceBetweenTextAndLine;
             line.clear();
             line.lineStyle(2, legendGraphic.color, 1);
-            line.moveTo(lineStartX, this.yOffset + (this.lineHeight / 2)); // Start a little below the text
-            line.lineTo(lineStartX + this.lineLength, this.yOffset + (this.lineHeight / 2)); // 40 pixels wide line
+            line.moveTo(lineStartX, this.yOffset + (this.lineHeight / 2));
+            line.lineTo(lineStartX + this.lineLength, this.yOffset + (this.lineHeight / 2));
             this.yOffset += this.lineHeight;
         });
     }
 
-    getLinkPairStatus(key: string): LinkPair {
-        const link = this.linksMap.get(key);
-        return link ? link.pairStatus : LinkPair.None;
+    // Show or hide the legend that Type Colors draws on the graph
+    setLegendVisible(visible: boolean): void {
+        this.tagColors.forEach((legendGraphic) => {
+            legendGraphic.legendText.alpha = visible ? 1 : 0;
+            legendGraphic.legendGraphics.alpha = visible ? 1 : 0;
+        });
     }
 
-    // Have every label redrawn on the next frame, whether or not anything moved
+    // ---------------------------------------------------------------------------------------------
+    // Drawing
+    // ---------------------------------------------------------------------------------------------
+
+    // Have every arrow redrawn on the next frame, whether or not anything moved
     invalidate(): void {
         this.dirty = true;
     }
 
-    // Bring the labels in step with the graph for this frame, and report whether anything was drawn.
+    // Bring the arrows in step with the graph for this frame, and report whether anything was drawn.
     // A link whose endpoints and label alpha are what they were when it was last drawn costs a few
     // comparisons. Nothing is looked up by key and no string is built per link.
-    update(renderer: ObsidianRenderer, tagNames: boolean): boolean {
+    update(renderer: ObsidianRenderer, settings: GraphLinkTypesPluginSettings): boolean {
         const stage = renderer.px ? renderer.px.stage : undefined;
         if (!stage) return false;
 
@@ -339,7 +445,7 @@ export class LinkManager {
             const text = gltLink.pixiText;
             const graphics = gltLink.pixiGraphics;
             if (!text && !graphics) {
-                return; // the link has no type
+                return; // nothing is drawn for this link
             }
             const { source, target } = gltLink.obsidianLink;
             if (!source || !target) {
@@ -364,15 +470,35 @@ export class LinkManager {
             gltLink.targetAlpha = targetAlpha;
             drawn = true;
 
-            if (text && text.parent === stage) {
-                // The label sits half-way along the link
-                text.x = (source.x + target.x) / 2 * renderer.scale + renderer.panX;
-                text.y = (source.y + target.y) / 2 * renderer.scale + renderer.panY;
+            if (text) {
                 text.scale.set(1 / (3 * renderer.nodeScale));
+            }
+            const geometry = layoutArrow({
+                sourceX: source.x,
+                sourceY: source.y,
+                targetX: target.x,
+                targetY: target.y,
+                scale: renderer.scale,
+                panX: renderer.panX,
+                panY: renderer.panY,
+                sourceRadius: this.nodeRadius(source, renderer),
+                targetRadius: this.nodeRadius(target, renderer),
+                shape: gltLink.shape,
+                line: gltLink.colored,
+                halfHead: settings.halfArrowheads,
+                // A label makes room for the label of its link's opposite number on the side its own line is
+                // drawn on: above the link when the target is to the left of the source.
+                labelAbove: target.x < source.x || (target.x === source.x && source.id < target.id),
+                labelHeight: text ? text.height : 0,
+            });
+
+            if (text && text.parent === stage) {
+                text.x = geometry.labelX;
+                text.y = geometry.labelY;
                 if (colorChanged) {
-                    text.style.fill = this.textColor;
+                    text.style.fill = gltLink.colored ? (gltLink.color ?? 0xFFFFFF) : this.textColor;
                 }
-                if (!tagNames) {
+                if (!settings.tagNames) {
                     text.alpha = 0.0;
                 } else if (!sourceAlpha || !targetAlpha) {
                     text.alpha = 0.9; // a note that shows no label of its own gives nothing to fade with
@@ -382,147 +508,51 @@ export class LinkManager {
             }
 
             if (graphics && graphics.parent === stage) {
-                this.drawLine(gltLink, renderer, graphics);
+                this.drawArrow(graphics, gltLink, geometry, renderer);
             }
         });
         return drawn;
     }
 
-    // Draw the coloured line of a link: parallel to it, a little to the side
-    private drawLine(gltLink: GltLink, renderer: ObsidianRenderer, graphics: Graphics): void {
-        const { source, target } = gltLink.obsidianLink;
-        let { nx, ny } = this.calculateNormal(source.x, source.y, target.x, target.y);
-        let { px, py } = this.calculateParallel(source.x, source.y, target.x, target.y);
-
-        nx *= 1.5*Math.sqrt(renderer.scale);
-        ny *= 1.5*Math.sqrt(renderer.scale);
-
-        px *= 8*Math.sqrt(renderer.scale);
-        py *= 8*Math.sqrt(renderer.scale);
-
-        let x1 = source.x * renderer.scale + renderer.panX;
-        let y1 = source.y * renderer.scale + renderer.panY;
-        let x2 = target.x * renderer.scale + renderer.panX;
-        let y2 = target.y * renderer.scale + renderer.panY;
-        x1 += nx + (source.weight/36+1) * px;
-        x2 += nx - (target.weight/36+1) * px;
-        y1 += ny + (source.weight/36+1) * py;
-        y2 += ny - (target.weight/36+1) * py;
-
+    // Draw a link's arrow: its own line if it has one, and its heads
+    private drawArrow(graphics: Graphics, gltLink: GltLink, geometry: ArrowGeometry, renderer: ObsidianRenderer): void {
         graphics.clear(); // Clear the previous drawing to prepare for the update
-        graphics.lineStyle(3/Math.sqrt(renderer.nodeScale), gltLink.color);
-        graphics.alpha = .6;
-        graphics.moveTo(x1, y1); // Move to the starting point of the line (source node)
-        graphics.lineTo(x2, y2); // Draw the line to the ending point (target node)
-    }
-
-    // Create the label for a given link
-    private initializeLinkText(renderer: ObsidianRenderer, link: ObsidianLink, linkType: string | null, pairStatus : LinkPair): Text | null {
-        if (linkType === null) {
-            return null;
-        } //doesn't add if link is null
-        let linkString: string = linkType;
-        if (link.source.id === link.target.id) {
-            linkString = "";
+        const color = gltLink.colored ? (gltLink.color ?? 0xFFFFFF) : this.textColor;
+        if (geometry.line) {
+            graphics.lineStyle(3 / Math.sqrt(renderer.nodeScale), color, 0.6);
+            graphics.moveTo(geometry.line.x1, geometry.line.y1); // Move to the starting point of the line (source node)
+            graphics.lineTo(geometry.line.x2, geometry.line.y2); // Draw the line up to its head (target node)
         }
-
-        if (pairStatus === LinkPair.First) {
-            linkString = linkString + "\n\n";
-        } else if (pairStatus === LinkPair.Second) {
-            linkString = "\n\n" + linkString;
+        if (geometry.heads.length === 0) {
+            return;
         }
-
-        // Define the style for the text
-        const textStyle: TextStyle = new TextStyle({
-            fontFamily: 'Arial',
-            fontSize: 36,
-            fill: this.textColor
-        });
-        // Create new text node
-        const text: Text = new Text(linkString, textStyle);
-
-        text.zIndex = 1;
-        text.anchor.set(0.5, 0.5);
-        // Obsidian's stage is an interactive "static" container, and PIXI hands that mode down to everything
-        // added to it. An object that merely contains the pointer then counts as a hit and ends the search,
-        // so the note under a label never received the press and could not be clicked. Take no pointer events.
-        ignorePointerEvents(text);
-        renderer.px.stage.addChild(text);
-
-        return text
-    }
-
-    // Create the coloured line for a given link, together with the legend entry it needs
-    private initializeLinkGraphics(renderer: ObsidianRenderer, link: ObsidianLink, linkType: string | null, tagLegend: boolean): { graphics: Graphics; color: number | undefined } | null {
-        if (linkType === null) {
-            return null;
-        } //doesn't add if link is null
-
-        let linkString: string = linkType;
-        let color;
-
-        if (link.source.id === link.target.id) {
-            linkString = "";
-        } else {
-            if (!this.tagColors.has(linkString)) { // this tag is not in the map yet
-                // A colour that a type still on the graph has is not given to a second type
-                color = this.categoricalColors.find((candidate) => !this.colourInUse(candidate));
-                if (color === undefined) {
-                    // Every colour is in use: go round again
-                    color = this.categoricalColors[this.currentTagColorIndex];
-                }
-                // Where to continue from once the palette has to be gone round again
-                this.currentTagColorIndex = (this.categoricalColors.indexOf(color) + 1) % this.categoricalColors.length;
-
-                // Create and add the label
-                const textL = new Text(linkString, { fontFamily: 'Arial', fontSize: 14, fill: this.textColor });
-                textL.x = this.xOffset;
-                textL.y = this.yOffset;
-                ignorePointerEvents(textL); // see initializeLinkText
-                renderer.px.stage.addChild(textL);
-
-                // Calculate the starting x-coordinate for the line, based on the text width
-                const lineStartX = this.xOffset + textL.width + this.spaceBetweenTextAndLine;
-
-                const graphicsL = new Graphics();
-                ignorePointerEvents(graphicsL); // see initializeLinkText
-                graphicsL.lineStyle(2, color, 1); // Assuming 'color' is in a PIXI-compatible format
-                graphicsL.moveTo(lineStartX, this.yOffset + (this.lineHeight / 2)); // Start a little below the text
-                graphicsL.lineTo(lineStartX + this.lineLength, this.yOffset + (this.lineHeight / 2)); // 40 pixels wide line
-                renderer.px.stage.addChild(graphicsL);
-                this.yOffset += this.lineHeight;
-
-                if (!tagLegend) {
-                    graphicsL.alpha = 0.0;
-                    textL.alpha = 0.0;
-                }
-                const newLegendGraphic: GltLegendGraphic = {
-                    color: color,
-                    legendText: textL,
-                    legendGraphics: graphicsL,
-                    nUsing: 1, // this link is using it
-                };
-
-                this.tagColors.set(linkString, newLegendGraphic);
-            } else {                              // this tag is in the map already
-                const legendGraphic = this.tagColors.get(linkString)
-                if (legendGraphic) {
-                    color = legendGraphic?.color;
-                    legendGraphic.nUsing += 1;
-                } else {
-                    color = 0xFFFFFF;
-                }
+        // The heads are what tell the directions apart, so they are not faded like the line
+        graphics.beginFill(color, gltLink.colored ? 1 : 0.8);
+        for (const head of geometry.heads) {
+            // The middle of the head's base
+            const baseX = head.x - head.dx * head.length, baseY = head.y - head.dy * head.length;
+            graphics.moveTo(head.x, head.y); // The tip
+            if (head.half) {
+                graphics.lineTo(baseX, baseY);
+                graphics.lineTo(baseX + head.ax * head.halfWidth, baseY + head.ay * head.halfWidth);
+            } else {
+                graphics.lineTo(baseX + head.ax * head.halfWidth, baseY + head.ay * head.halfWidth);
+                graphics.lineTo(baseX - head.ax * head.halfWidth, baseY - head.ay * head.halfWidth);
             }
+            graphics.closePath();
         }
-
-        const graphics = new Graphics();
-        ignorePointerEvents(graphics); // see initializeLinkText
-        graphics.lineStyle(3/Math.sqrt(renderer.nodeScale), color)
-        graphics.zIndex = 0;
-        renderer.px.stage.addChild(graphics); // Add the line to the stage
-
-        return { graphics: graphics, color: color };
+        graphics.endFill();
     }
+
+    // A note's radius on screen. Obsidian draws a note with a radius of 3·√(weight + 1) graph units, at least 8
+    // and at most 30, times its node size setting, and scales notes with the square root of the zoom.
+    private nodeRadius(node: ObsidianLink['source'], renderer: ObsidianRenderer): number {
+        const size = typeof node.getSize === 'function'
+            ? node.getSize()
+            : Math.max(8, Math.min(Math.sqrt((node.weight || 0) + 1) * 3, 30));
+        return size * renderer.nodeScale * renderer.scale;
+    }
+
 
     // Utility function to extract the file path from a Markdown link
     private extractPathFromMarkdownLink(markdownLink: string | unknown): string {
@@ -548,11 +578,9 @@ export class LinkManager {
 
     // Remove all text nodes from the graph
     destroyMap(renderer: ObsidianRenderer): void {
-        if (this.linksMap.size > 0) {
-            this.linksMap.forEach((gltLink, linkKey) => {
-                this.removeLink(renderer, gltLink.obsidianLink)
-            });
-        }
+        this.linksMap.forEach((gltLink) => {
+            this.takeDown(renderer, gltLink);
+        });
         this.reset();
     }
 
@@ -615,38 +643,4 @@ export class LinkManager {
         // If no DataView properties match, we consider that metadata key does not exist
         return null;
     }
-
-    private calculateNormal(sourceX: number, sourceY: number, targetX: number, targetY: number): { nx: number; ny: number; } {
-        // Calculate the direction vector D
-        const dx = targetX - sourceX;
-        const dy = targetY - sourceY;
-    
-        // Calculate the normal vector N by rotating D by 90 degrees
-        let nx = -dy;
-        let ny = dx;
-    
-        // Normalize the normal vector to get a unit vector
-        const length = Math.sqrt(nx * nx + ny * ny);
-        nx /= length; // Normalize the x component
-        ny /= length; // Normalize the y component
-    
-
-        return { nx, ny };
-    }
-       
-    private calculateParallel(sourceX: number, sourceY: number, targetX: number, targetY: number): { px: number; py: number; } {
-        // Calculate the direction vector D from source to target
-        const dx = targetX - sourceX;
-        const dy = targetY - sourceY;
-    
-        // No need to rotate the vector for a parallel vector
-    
-        // Normalize the direction vector to get a unit vector
-        const length = Math.sqrt(dx * dx + dy * dy);
-        const px = dx / length; // Normalize the x component
-        const py = dy / length; // Normalize the y component
-    
-        return { px, py };
-    }
-    
 }

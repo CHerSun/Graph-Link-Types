@@ -39,7 +39,24 @@ GraphLinkTypes will display "related" on the link in the graph view.
 
 - Dynamically rendered link types in Obsidian's graph view.
 - Custom text display for each link based on metadata.
+- Links drawn as arrows, so that the direction of a relationship is visible.
 - Efficient updating and rendering using PIXI.js.
+
+## Settings
+
+- **Type Names**: show the type of each link as a label.
+- **Type Colors**: colour each link's line and label by its type, and show a legend. Every type on the graph gets a colour of its own.
+- **Show Legend**: show or hide that legend.
+- **Arrowheads**: draw an arrowhead where each link points, whether or not colours are on. Without colours, the arrowheads sit on Obsidian's own link lines.
+- **Half Arrowheads**: when two notes link to each other with *different* types, draw only the outer half of each arrowhead.
+
+How a link is drawn:
+
+- a link that goes one way is one arrow with one label;
+- two notes that link to each other with the *same* type (a `marriage` property on both, say) are one line with an arrowhead at each end, and one label;
+- two notes that link to each other with *different* types get two lines, side by side, each with its own arrowhead and its own label.
+
+If Obsidian's own graph option "Arrows" is on as well, its small arrowheads appear underneath; turn it off if you want only these.
 
 ## Development and Contributions
 
