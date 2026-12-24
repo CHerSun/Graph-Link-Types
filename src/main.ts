@@ -117,11 +117,6 @@ export default class GraphLinkTypesPlugin extends Plugin {
                 this.api = getAPI();
                 this.linkManager.api = this.api;
                 this.initEventHandlers();
-                // Only start rendering if a graph view is already open.
-                // Otherwise layout-change handler picks it up when one opens.
-                if (this.currentRenderer) {
-                    this.startLoop();
-                }
             }));
             return;
         }
@@ -171,6 +166,9 @@ export default class GraphLinkTypesPlugin extends Plugin {
                 this.scheduleTypeRefresh(file);
             }
         }));
+
+        // Pick up a graph view that is already open. One that opens later announces itself with a layout-change.
+        this.handleLayoutChange();
     }
 
     // Re-read the types of the links that start in the given page ("null": in every page), once the
