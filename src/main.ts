@@ -273,8 +273,8 @@ export default class GraphLinkTypesPlugin extends Plugin {
         return renderer 
             && renderer.px 
             && renderer.px.stage 
-            && renderer.panX
-            && renderer.panY
+            && typeof renderer.panX === 'number'
+            && typeof renderer.panY === 'number'
             && typeof renderer.px.stage.addChild === 'function' 
             && typeof renderer.px.stage.removeChild === 'function'
             && Array.isArray(renderer.links);
