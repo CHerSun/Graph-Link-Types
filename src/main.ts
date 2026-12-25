@@ -82,20 +82,23 @@ class GraphLinkTypesSettingTab extends PluginSettingTab {
                     this.plugin.onSettingsChanged();
                 }));
 
-        this.numberSetting('Line thickness', 'How thick a link\'s line is, in pixels', 'lineThickness', DEFAULT_LINE_THICKNESS);
-        this.numberSetting('Arrowhead size', 'How large the arrowheads are, compared with their usual size', 'arrowheadSize', DEFAULT_ARROWHEAD_SIZE);
+        // The first two take decimals as they are: their defaults are shown with one, so that it is seen
+        this.numberSetting('Line thickness', 'How thick a link\'s line is, in pixels', 'lineThickness', DEFAULT_LINE_THICKNESS, 1);
+        this.numberSetting('Arrowhead size', 'How large the arrowheads are, compared with their usual size', 'arrowheadSize', DEFAULT_ARROWHEAD_SIZE, 1);
         this.numberSetting('Brightness', 'How strongly links are drawn, in percent, while no note is pointed at', 'brightnessNormal', DEFAULT_BRIGHTNESS.normal);
         this.numberSetting('Brightness while faded', 'How strongly links are drawn, in percent, while a note is pointed at that they do not touch', 'brightnessDimmed', DEFAULT_BRIGHTNESS.dimmed);
         this.numberSetting('Brightness while bright', 'How strongly links are drawn, in percent, while they touch the note that is pointed at', 'brightnessHighlighted', DEFAULT_BRIGHTNESS.highlighted);
     }
 
-    // A setting that is a number. Its field may be left empty, which means the default; the empty field shows it.
-    private numberSetting(name: string, what: string, key: NumericSetting, fallback: number): void {
+    // A setting that is a number. Its field may be left empty, which means the default; the empty field shows it,
+    // with as many places behind the point as given, so that a default which takes decimals is seen to.
+    private numberSetting(name: string, what: string, key: NumericSetting, fallback: number, decimals = 0): void {
+        const shown = fallback.toFixed(decimals);
         new Setting(this.containerEl)
             .setName(name)
-            .setDesc(`${what}. Leave the field empty to use the default, ${fallback}.`)
+            .setDesc(`${what}. Leave the field empty to use the default, ${shown}.`)
             .addText((text) => text
-                .setPlaceholder(String(fallback))
+                .setPlaceholder(shown)
                 .setValue(this.plugin.settings[key] === undefined ? '' : String(this.plugin.settings[key]))
                 .onChange(async (value) => {
                     const number = parseFloat(value);
