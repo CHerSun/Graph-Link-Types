@@ -81,15 +81,6 @@ export interface ObsidianLink {
     target: GraphNode;
 }
 
-// Define the enum outside the class
-export enum DataviewLinkType {
-    WikiLink,
-    MarkdownLink,
-    String,
-    Array,
-    Other
-}
-
 // What a link looks like on the graph. That depends on whether the same two notes are linked the other way too.
 export enum LinkShape {
     // The link has no type, or goes from a note to itself: nothing is drawn

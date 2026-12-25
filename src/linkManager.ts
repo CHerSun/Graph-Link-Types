@@ -1,13 +1,21 @@
 
-import { ObsidianRenderer, ObsidianLink, GltLink, DataviewLinkType, GltLegendGraphic, LinkShape, GraphLinkTypesPluginSettings, ignorePointerEvents } from 'src/types';
+import { ObsidianRenderer, ObsidianLink, GltLink, GltLegendGraphic, LinkShape, GraphLinkTypesPluginSettings, ignorePointerEvents } from 'src/types';
 import { layoutArrow, DEFAULT_ARROWHEAD_SIZE, DEFAULT_BRIGHTNESS, DEFAULT_LINE_THICKNESS } from 'src/arrows';
 import type { ArrowGeometry } from 'src/arrows';
 import { legibleColor } from 'src/colours';
+import { getLinkpath } from 'obsidian';
 
 import { Text, TextStyle , Graphics, Color}  from 'pixi.js';
-// @ts-ignore
-import extractLinks from 'markdown-link-extractor';
 
+// Percent-escapes off, as Obsidian takes them off a link, and the text brought to one Unicode form; text that
+// is not escaped properly stays as it is.
+function withoutEscapes(text: string): string {
+    try {
+        return decodeURI(text).trim().normalize('NFC');
+    } catch {
+        return text;
+    }
+}
 
 export class LinkManager {
     linksMap: Map<string, GltLink>;
@@ -15,6 +23,9 @@ export class LinkManager {
     private themeDebounceTimer: number | null = null;
     // Told when the theme turned over, since every colour is drawn again then and a frame is needed for that
     onThemeChanged?: () => void;
+    // The note a link points at, as Obsidian resolves it: given the link's path and the note it stands in. Set
+    // by the plugin, which has Obsidian's metadata cache.
+    resolveLink: ((linkpath: string, sourcePath: string) => string | null) | null = null;
     // Pages fetched from Dataview during the current pass, so a note that links to many others costs one lookup.
     private pageCache: Map<string, object | null> = new Map<string, object | null>();
     // The view the labels were last drawn for; while it and a link's endpoints stay the same, that link is skipped
@@ -646,27 +657,6 @@ export class LinkManager {
     }
 
 
-    // Utility function to extract the file path from a Markdown link
-    private extractPathFromMarkdownLink(markdownLink: string | unknown): string {
-        const links = extractLinks(markdownLink).links;
-        // The package returns an array of links. Assuming you want the first link.
-        return links.length > 0 ? links[0] : '';
-    }
-
-    // Method to determine the type of a value, now a class method
-    private determineDataviewLinkType(value: any): DataviewLinkType {
-        if (typeof value === 'object' && value !== null && 'path' in value) {
-            return DataviewLinkType.WikiLink;
-        } else if (typeof value === 'string' && value.includes('](')) {
-            return DataviewLinkType.MarkdownLink;
-        } else if (typeof value === 'string') {
-            return DataviewLinkType.String;
-        } else if (Array.isArray(value)) {
-            return DataviewLinkType.Array;
-        } else {
-            return DataviewLinkType.Other;
-        }
-    }
 
     // Remove all text nodes from the graph
     destroyMap(renderer: ObsidianRenderer): void {
@@ -686,7 +676,7 @@ export class LinkManager {
         this.dirty = true;
     }
 
-    // Get the metadata key for a link between two pages
+    // Get the metadata key for a link between two pages: the property through which the source links to the target
     private getMetadataKeyForLink(sourceId: string, targetId: string): string | null {
         if (!this.api) return null;
         let sourcePage = this.pageCache.get(sourceId);
@@ -698,41 +688,50 @@ export class LinkManager {
         if (!sourcePage) return null;
 
         for (const [key, value] of Object.entries(sourcePage)) {
-			// Skip empty values 
-			if (value === null || value === undefined || value === '') {
-            	continue;
-        	}
-            const valueType = this.determineDataviewLinkType(value);
-
-            switch (valueType) {
-                case DataviewLinkType.WikiLink:
-                    // @ts-ignore
-                    if (value.path === targetId) {
-                        return key;
-                    }
-                    break;
-                case DataviewLinkType.MarkdownLink:
-                    if (this.extractPathFromMarkdownLink(value) === targetId) {
-                        return key;
-                    }
-                    break;
-                case DataviewLinkType.Array:
-                    // @ts-ignore
-                    for (const item of value) {
-                        if (this.determineDataviewLinkType(item) === DataviewLinkType.WikiLink && item.path === targetId) {
-                            return key;
-                        }
-                        if (this.determineDataviewLinkType(item) === DataviewLinkType.MarkdownLink && this.extractPathFromMarkdownLink(item) === targetId) {
-                            return key;
-                        }
-                    }
-                    break;
-                default:
-				    // We will continue to check other DataView properties
-				    break;
+            // Skip empty values
+            if (value === null || value === undefined || value === '') continue;
+            if (this.valueLinksTo(value, sourceId, targetId)) {
+                return key;
             }
         }
-        // If no DataView properties match, we consider that metadata key does not exist
+        // No property of the source links it to the target, so there is no type to show
         return null;
+    }
+
+    // The links a string of text may hold, where Dataview leaves the text as it is: a wikilink and a Markdown
+    // link. (A wikilink Dataview understood became an object, with its path apart.)
+    private static readonly linksInText = /\[\[([^\]]+)\]\]|\[[^\]]*\]\(([^)\s]+)[^)]*\)/g;
+
+    // Whether a property's value links its note to the target note. Which note a link points at is Obsidian's
+    // decision, made as it makes it for the same link in the same note: a name that several notes share resolves
+    // as it does in Obsidian, and the forms a link may take are Obsidian's business rather than this plugin's.
+    private valueLinksTo(value: unknown, sourceId: string, targetId: string): boolean {
+        if (Array.isArray(value) || this.api?.isArray?.(value)) {
+            // Dataview's own arrays are not always Arrays
+            return Array.from(value as Iterable<unknown>).some((item) => this.valueLinksTo(item, sourceId, targetId));
+        }
+        // A link Dataview made of a wikilink. Its path is the note's own where Dataview found that note while
+        // indexing; where the note was missing then, or has moved since, Obsidian resolves the path now
+        if (typeof value === 'object' && value !== null && typeof (value as { path?: unknown }).path === 'string') {
+            return this.pathPointsAt((value as { path: string }).path, sourceId, targetId);
+        }
+        if (typeof value === 'string') {
+            // A pattern of its own, so that its place in the text is not shared between calls
+            const pattern = new RegExp(LinkManager.linksInText);
+            for (let match = pattern.exec(value); match !== null; match = pattern.exec(value)) {
+                // The link as written, without the alias of a wikilink and without its heading or block
+                const path = getLinkpath(withoutEscapes(match[1] ?? match[2]).split('|')[0]);
+                if (this.pathPointsAt(path, sourceId, targetId)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // Whether a link's path points at the target note. Dataview resolved it already in the usual case; where it
+    // did not, Obsidian says where it leads from the note it stands in.
+    private pathPointsAt(path: string, sourceId: string, targetId: string): boolean {
+        return path === targetId || this.resolveLink?.(path, sourceId) === targetId;
     }
 }

@@ -31,10 +31,13 @@ related:: [[Research Document]]
 
 Either way, the link to "Research Document" is drawn with "related" on it in the graph view.
 
+Any internal link will do: a wikilink, with a heading, a block reference or an alias, or a Markdown link. A property may hold a list of them and gets one arrow for each. Obsidian decides which note a link points to, exactly as it does when you follow the link, so a name that several notes share resolves the way Obsidian resolves it. Links in the text of a note, outside any property, are left to Obsidian's own graph.
+
 ## Features
 
 - Dynamically rendered link types in Obsidian's graph view.
 - Custom text display for each link based on metadata.
+- Links in any form Obsidian understands: wikilinks with headings, block references or aliases, and Markdown links.
 - Links drawn as arrows, with their type running along the arrow.
 - The links that touch the note under the pointer stand out; the others fade.
 - Settings for line thickness, arrowhead size and brightness.
