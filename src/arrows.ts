@@ -20,7 +20,7 @@ export interface ArrowHead {
 }
 
 export interface ArrowGeometry {
-    // This link's own line, when it has one (Type Colors); otherwise its heads sit on Obsidian's line
+    // The link's own line; a link that draws nothing has none
     line: { x1: number; y1: number; x2: number; y2: number } | null;
     heads: ArrowHead[];
     // The label: where its centre goes, and the angle it is turned by. At 0 it reads from left to right; the
@@ -43,8 +43,10 @@ export interface ArrowLayout {
     sourceRadius: number;
     targetRadius: number;
     shape: LinkShape;
-    // Draw a line of this link's own (Type Colors)
-    line: boolean;
+    // Draw the arrowheads
+    heads: boolean;
+    // How large the arrowheads are, in times their usual size
+    headScale: number;
     // What the label measures on the screen
     labelWidth: number;
     labelHeight: number;
@@ -52,12 +54,21 @@ export interface ArrowLayout {
     lineWidth: number;
 }
 
+// What an empty setting stands for.
+// How thick a line is across, in pixels at zoom 1.
+export const DEFAULT_LINE_THICKNESS = 3;
+// How large the arrowheads are, in times the size they are drawn at.
+export const DEFAULT_ARROWHEAD_SIZE = 1;
+// How strongly an arrow is drawn, in percent of its strength: normally; faded, because a note is pointed at
+// that it does not touch; and bright, because it touches that note.
+export const DEFAULT_BRIGHTNESS = { normal: 100, dimmed: 20, highlighted: 170 };
+
 // Notes and labels grow with the square root of the zoom; the arrow does the same to stay in proportion.
-const headLength = (zoom: number) => 9 * Math.sqrt(zoom);
-const headHalfWidth = (zoom: number) => 3.5 * Math.sqrt(zoom);
+const headLength = (zoom: number, scale: number) => 9 * Math.sqrt(zoom) * scale;
+const headHalfWidth = (zoom: number, scale: number) => 3.5 * Math.sqrt(zoom) * scale;
 // A half head has half the area of a whole one, so it is made a little larger to carry the same weight
-const halfHeadLength = (zoom: number) => 10.5 * Math.sqrt(zoom);
-const halfHeadHalfWidth = (zoom: number) => 5.5 * Math.sqrt(zoom);
+const halfHeadLength = (zoom: number, scale: number) => 10.5 * Math.sqrt(zoom) * scale;
+const halfHeadHalfWidth = (zoom: number, scale: number) => 5.5 * Math.sqrt(zoom) * scale;
 // Between a line and the label that runs along beside it
 const labelGap = (zoom: number) => 3 * Math.sqrt(zoom);
 // Between the ends of the arrow and a label that runs along it
@@ -96,56 +107,56 @@ export function layoutArrow(a: ArrowLayout): ArrowGeometry {
     const bothEnds = a.shape === LinkShape.MutualSame;
     const apart = a.shape === LinkShape.MutualDifferent;
 
-    // A link with a line of its own has it on Obsidian's line. Only the two lines of a pair with different
-    // types are put to either side of it, so that they can be told apart.
-    const offset = a.line && apart ? 3 * Math.sqrt(zoom) : 0;
+    // A link's own line lies on Obsidian's. Only the two lines of a pair with different types are put to either
+    // side of it, so that they can be told apart: far enough to keep a gap of 3 px between them, however thick.
+    const gap = 3 * Math.sqrt(zoom);
+    const offset = apart ? Math.max(gap, (a.lineWidth + gap) / 2) : 0;
     const ox = nx * offset, oy = ny * offset;
 
     // Where two notes link to each other with different types, the head is only its outer half: a whole one
     // would lie across the other line. The flat side of that half runs along the inner edge of the line, the one
     // towards the other line of the pair, so that line and head make one shape with a straight inner edge.
-    // Without a line of its own, the head lies on the link itself.
     const half = apart;
-    const inner = half && a.line ? a.lineWidth / 2 : 0;
+    const inner = half ? a.lineWidth / 2 : 0;
 
     // How far in from the middle of a note a line meets the note's circle. A line that does not run through
     // the middle of the circle meets it a little further along.
     const meet = (radius: number, across: number): number => (across < radius ? Math.sqrt(radius * radius - across * across) : 0);
-    // The drawing starts on the circle of its note, and the tip of its head ends on the circle of the note it
-    // points at: touching them, and no further
+    // The drawing starts on the circle of its note and ends on the circle of the other
     const from = meet(a.sourceRadius, offset);
-    const to = length - meet(a.targetRadius, Math.abs(offset - inner));
+    const to = length - meet(a.targetRadius, offset);
 
     // A head shrinks on a short link, and is left out when there is no room for it
-    const headSize = Math.min((apart ? halfHeadLength : headLength)(zoom), Math.max(0, (to - from) / (bothEnds ? 2.4 : 1.35)));
-    const hasHead = headSize >= 2.5 * Math.sqrt(zoom);
+    const headSize = Math.min((apart ? halfHeadLength : headLength)(zoom, a.headScale), Math.max(0, (to - from) / (bothEnds ? 2.4 : 1.35)));
+    const hasHead = a.heads && headSize >= 2.5 * Math.sqrt(zoom) * a.headScale;
+    // The tip of a half head lies on the inner edge of its line, not on its middle, where the circle of the
+    // note reaches a little further along
+    const tip = to - (hasHead && half ? meet(a.targetRadius, Math.abs(offset - inner)) - meet(a.targetRadius, offset) : 0);
     if (hasHead) {
         // A half head reaches as far out over its line's outer edge as it did before its flat side was moved
         // to the inner one
-        const halfWidth = half ? halfHeadHalfWidth(zoom) + inner : headHalfWidth(zoom);
+        const halfWidth = half ? halfHeadHalfWidth(zoom, a.headScale) + inner : headHalfWidth(zoom, a.headScale);
         // At the target, pointing at it
-        geometry.heads.push({ x: sx + ux * to + nx * (offset - inner), y: sy + uy * to + ny * (offset - inner), dx: ux, dy: uy, ax: nx, ay: ny, length: headSize, halfWidth, half });
+        geometry.heads.push({ x: sx + ux * tip + nx * (offset - inner), y: sy + uy * tip + ny * (offset - inner), dx: ux, dy: uy, ax: nx, ay: ny, length: headSize, halfWidth, half });
         if (bothEnds) {
             // ... and, when both notes link to each other with the same type, at the source as well
             geometry.heads.push({ x: sx + ux * from + ox, y: sy + uy * from + oy, dx: -ux, dy: -uy, ax: nx, ay: ny, length: headSize, halfWidth, half: false });
         }
     }
 
-    if (a.line) {
-        // A full head sits on the end of the line. A half head hangs on the side of it, and the line runs on
-        // into the head, but stops while the head still covers the whole width of it: the end of a line is
-        // square, and would show beside the head's point.
-        const head = hasHead ? geometry.heads[0] : undefined;
-        const stopsShortOfTheTip = !head ? 0
-            : head.half ? Math.min(headSize, 1.3 * headSize * a.lineWidth / head.halfWidth)
-            : headSize;
-        geometry.line = {
-            x1: sx + ux * (from + (bothEnds ? headSize : 0)) + ox,
-            y1: sy + uy * (from + (bothEnds ? headSize : 0)) + oy,
-            x2: sx + ux * (to - stopsShortOfTheTip) + ox,
-            y2: sy + uy * (to - stopsShortOfTheTip) + oy,
-        };
-    }
+    // A full head sits on the end of the line. A half head hangs on the side of it, and the line runs on into
+    // the head, but stops while the head still covers the whole width of it: the end of a line is square, and
+    // would show beside the head's point.
+    const head = hasHead ? geometry.heads[0] : undefined;
+    const stopsShortOfTheTip = !head ? 0
+        : head.half ? Math.min(headSize, 1.3 * headSize * a.lineWidth / head.halfWidth)
+        : headSize;
+    geometry.line = {
+        x1: sx + ux * (from + (bothEnds && hasHead ? headSize : 0)) + ox,
+        y1: sy + uy * (from + (bothEnds && hasHead ? headSize : 0)) + oy,
+        x2: sx + ux * (tip - stopsShortOfTheTip) + ox,
+        y2: sy + uy * (tip - stopsShortOfTheTip) + oy,
+    };
 
     // Which way the label reads along the line: from left to right, as text should. A label never lies upside
     // down, whoever it belongs to: text turned more than a quarter turn is hard to read. A vertical link reads upwards.
@@ -156,17 +167,16 @@ export function layoutArrow(a: ArrowLayout): ArrowGeometry {
     const ax = ry, ay = -rx;
 
     // Which side of the line the label lies on: a pair's label on the far side of its own line, away from the
-    // other one's; a single label above the text, as a caption. Where the link's own line is on that side, or
-    // on the link itself, of which it covers that side's half, the gap starts at the edge of the line; so the
-    // label never crosses a line.
+    // other one's; a single label above the text, as a caption. The gap starts at the edge of the line, which
+    // covers that side's half of the link, so the label never crosses a line.
     const sideX = apart ? nx : ax, sideY = apart ? ny : ay;
-    const lineBeforeTheLabel = a.line && (offset === 0 || sideX * nx + sideY * ny > 0);
+    const lineBeforeTheLabel = offset === 0 || sideX * nx + sideY * ny > 0;
     const distance = (lineBeforeTheLabel ? offset + a.lineWidth / 2 : 0) + labelGap(zoom) + a.labelHeight / 2;
 
     // Where along the line: its middle, unless the label would reach into an arrowhead
-    const middle = Math.max(from, (from + to) / 2);
+    const middle = Math.max(from, (tip + from) / 2);
     const start = from + labelMargin(zoom) + (bothEnds && hasHead ? headSize : 0);
-    const end = to - labelMargin(zoom) - (hasHead ? headSize : 0);
+    const end = tip - labelMargin(zoom) - (hasHead ? headSize : 0);
     const along = end - start >= a.labelWidth
         ? Math.min(Math.max(middle, start + a.labelWidth / 2), end - a.labelWidth / 2)
         : middle;

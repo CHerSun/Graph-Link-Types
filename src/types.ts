@@ -19,9 +19,22 @@ export interface GraphLinkTypesPluginSettings {
     tagNames: boolean;
     // Show the legend that goes with Type Colors
     tagLegend: boolean;
-    // Draw an arrowhead where each link points, whether or not colours are on
+    // Draw an arrowhead where each link points; without them, a link is drawn as a line
     showArrows: boolean;
+    // The fields below are left empty for their defaults, which they show in their place
+    // How thick a line is across, in pixels at zoom 1
+    lineThickness?: number;
+    // How large the arrowheads are, in times their usual size
+    arrowheadSize?: number;
+    // How strongly arrows are drawn, in percent: normally; faded, because a note is pointed at that they do not
+    // touch; and bright, because they touch that note
+    brightnessNormal?: number;
+    brightnessDimmed?: number;
+    brightnessHighlighted?: number;
 }
+
+// The settings that a number field stands for
+export type NumericSetting = 'lineThickness' | 'arrowheadSize' | 'brightnessNormal' | 'brightnessDimmed' | 'brightnessHighlighted';
 
 export interface ObsidianRenderer {
     px: {
@@ -44,6 +57,11 @@ export interface ObsidianRenderer {
     panX: number;
     panY: number;
     scale: number;
+    // The note the pointer rests on, or the one being dragged, when there is one. Obsidian fades whatever is
+    // not linked to it.
+    getHighlightNode?(): { id: string } | null;
+    // How visible the names of the notes are at this zoom, from 0 to 1
+    textAlpha?: number;
 }
 
 interface GraphNode {
@@ -95,10 +113,13 @@ export interface GltLink {
     // The line and the label take the colour of the link's type (Type Colors)
     colored: boolean;
     pixiText: Text | null;
-    // The line, and the arrowheads whether or not there is a line
+    // The line, and the arrowheads
     pixiGraphics: Graphics | null;
     // Stroke colour of pixiGraphics when Type Colors is on
     color: number | undefined;
+    // The strength the arrow is drawn at just now, as a factor of its own (see brightness in the settings).
+    // It eases towards the strength it should have. NaN until it has been drawn once.
+    fade: number;
     // What the arrow was last drawn for; a link whose endpoints and label alphas still match is skipped.
     // NaN until it has been drawn once.
     sourceX: number;

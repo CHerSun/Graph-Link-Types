@@ -40,6 +40,7 @@ GraphLinkTypes will display "related" on the link in the graph view.
 - Dynamically rendered link types in Obsidian's graph view.
 - Custom text display for each link based on metadata.
 - Links drawn as arrows, with their type running along the arrow.
+- The links that touch the note under the pointer stand out; the others fade.
 - Efficient updating and rendering using PIXI.js.
 
 ## How links are drawn
@@ -50,16 +51,27 @@ GraphLinkTypes will display "related" on the link in the graph view.
 - two notes that link to each other with the *same* type (a `marriage` property on both, say) get one line with a head at each end, and one label;
 - two notes that link to each other with *different* types get two lines, side by side. Each has an arrowhead that is only its outer half, so that it does not lie across the other line, and a label of its own beside it: one above the pair and one below. Their colour and their place tell the two apart.
 
-An arrow starts and ends on the circles of its notes, touching them. With Type Colors, a single arrow's line lies on Obsidian's own line; the two lines of a pair lie to either side of it. A label runs along its line, close beside it with a small gap, and never crosses a line. Every label reads from left to right; a vertical link reads upwards.
+Links are drawn one way whether Type Colors is on or off; only the colour differs: that of the link's type, or the colour of the text. An arrow starts and ends on the circles of its notes, touching them. A single arrow's line lies on Obsidian's own line; the two lines of a pair lie to either side of it. A label runs along its line, close beside it with a small gap, and never crosses a line. Every label reads from left to right; a vertical link reads upwards.
 
 If Obsidian's own graph option "Arrows" is on as well, its small arrowheads appear underneath; turn it off if you want only these.
+
+## Pointing at a note
+
+![The same five notes twice: with no note pointed at, and with one pointed at, where its links stand out and the others fade](docs/pointing-at-a-note.png)
+
+Obsidian fades everything that is not linked to the note under the pointer. The plugin's links do the same: those that touch the note stand out, the others fade to a fifth of their strength. Only the strength changes, never the colour, and the fade eases in over half a second as Obsidian's own does.
 
 ## Settings
 
 - **Type Names**: show the type of each link as a label.
 - **Type Colors**: colour each link's line and label by its type, and show a legend. Every type on the graph gets a colour of its own, kept readable on a dark or a light theme.
 - **Show Legend**: show or hide that legend.
-- **Arrowheads**: draw an arrowhead where each link points, whether Type Colors is on or not. Without colours, the arrowheads sit on Obsidian's own link lines.
+- **Arrowheads**: draw an arrowhead where each link points, whether Type Colors is on or not. Switched off, every link is a line.
+- **Line thickness**: how thick a link's line is, in pixels.
+- **Arrowhead size**: how large the arrowheads are, compared with their usual size.
+- **Brightness**: how strongly links are drawn, in percent, while no note is pointed at; **Brightness while faded**, while a note is pointed at that they do not touch; and **Brightness while bright**, while they touch it.
+
+The last five take a number. Leave a field empty to use its default, which the empty field shows: 3 pixels, size 1, and 100, 20 and 170 percent.
 
 ## Development and Contributions
 
