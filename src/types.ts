@@ -43,6 +43,8 @@ export interface ObsidianRenderer {
             addChild: (child: any) => void;
             removeChild: (child: any) => void;
             children: any[];
+            // PIXI marks a container as destroyed
+            destroyed: boolean;
         };
         // PIXI's renderer. It announces every frame just before drawing it.
         renderer?: {
@@ -63,6 +65,15 @@ export interface ObsidianRenderer {
     // How visible the names of the notes are at this zoom, from 0 to 1
     textAlpha?: number;
 }
+
+// How the stage, as a PIXI container, says goodbye: it announces "destroyed" as Obsidian destroys it.
+// (Kept apart from the stage above, whose shape stays comparable with a label's parent.)
+export interface StageFarewell {
+    once(event: 'destroyed', handler: () => void): unknown;
+    off(event: 'destroyed', handler: () => void): void;
+}
+
+export type StageWithFarewell = ObsidianRenderer['px']['stage'] & StageFarewell;
 
 interface GraphNode {
     id: string;
