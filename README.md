@@ -50,7 +50,7 @@ GraphLinkTypes will display "related" on the link in the graph view.
 - two notes that link to each other with the *same* type (a `marriage` property on both, say) get one line with a head at each end, and one label;
 - two notes that link to each other with *different* types get two lines, side by side. Each has an arrowhead that is only its outer half, so that it does not lie across the other line, and a label of its own beside it: one above the pair and one below. Their colour and their place tell the two apart.
 
-A label runs along its line, close beside it with a small gap, and never crosses a line. Every label reads from left to right; a vertical link reads upwards.
+An arrow starts and ends on the circles of its notes, touching them. With Type Colors, a single arrow's line lies on Obsidian's own line; the two lines of a pair lie to either side of it. A label runs along its line, close beside it with a small gap, and never crosses a line. Every label reads from left to right; a vertical link reads upwards.
 
 If Obsidian's own graph option "Arrows" is on as well, its small arrowheads appear underneath; turn it off if you want only these.
 
