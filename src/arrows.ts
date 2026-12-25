@@ -101,21 +101,30 @@ export function layoutArrow(a: ArrowLayout): ArrowGeometry {
     const offset = a.line && apart ? 3 * Math.sqrt(zoom) : 0;
     const ox = nx * offset, oy = ny * offset;
 
-    // Where the drawing starts and ends along the link: on the circles of the notes, touching them and no
-    // further. A line that does not run through the middle of a circle meets it a little further along.
-    const reach = (radius: number): number => (offset < radius ? Math.sqrt(radius * radius - offset * offset) : 0);
-    const from = reach(a.sourceRadius), to = length - reach(a.targetRadius);
+    // Where two notes link to each other with different types, the head is only its outer half: a whole one
+    // would lie across the other line. The flat side of that half runs along the inner edge of the line, the one
+    // towards the other line of the pair, so that line and head make one shape with a straight inner edge.
+    // Without a line of its own, the head lies on the link itself.
+    const half = apart;
+    const inner = half && a.line ? a.lineWidth / 2 : 0;
+
+    // How far in from the middle of a note a line meets the note's circle. A line that does not run through
+    // the middle of the circle meets it a little further along.
+    const meet = (radius: number, across: number): number => (across < radius ? Math.sqrt(radius * radius - across * across) : 0);
+    // The drawing starts on the circle of its note, and the tip of its head ends on the circle of the note it
+    // points at: touching them, and no further
+    const from = meet(a.sourceRadius, offset);
+    const to = length - meet(a.targetRadius, Math.abs(offset - inner));
 
     // A head shrinks on a short link, and is left out when there is no room for it
     const headSize = Math.min((apart ? halfHeadLength : headLength)(zoom), Math.max(0, (to - from) / (bothEnds ? 2.4 : 1.35)));
     const hasHead = headSize >= 2.5 * Math.sqrt(zoom);
     if (hasHead) {
-        // Where two notes link to each other with different types, the head is only its outer half: a whole one
-        // would lie across the other line
-        const half = apart;
-        const halfWidth = (half ? halfHeadHalfWidth : headHalfWidth)(zoom);
+        // A half head reaches as far out over its line's outer edge as it did before its flat side was moved
+        // to the inner one
+        const halfWidth = half ? halfHeadHalfWidth(zoom) + inner : headHalfWidth(zoom);
         // At the target, pointing at it
-        geometry.heads.push({ x: sx + ux * to + ox, y: sy + uy * to + oy, dx: ux, dy: uy, ax: nx, ay: ny, length: headSize, halfWidth, half });
+        geometry.heads.push({ x: sx + ux * to + nx * (offset - inner), y: sy + uy * to + ny * (offset - inner), dx: ux, dy: uy, ax: nx, ay: ny, length: headSize, halfWidth, half });
         if (bothEnds) {
             // ... and, when both notes link to each other with the same type, at the source as well
             geometry.heads.push({ x: sx + ux * from + ox, y: sy + uy * from + oy, dx: -ux, dy: -uy, ax: nx, ay: ny, length: headSize, halfWidth, half: false });
@@ -124,10 +133,11 @@ export function layoutArrow(a: ArrowLayout): ArrowGeometry {
 
     if (a.line) {
         // A full head sits on the end of the line. A half head hangs on the side of it, and the line runs on
-        // into the head, but stops short of its tip: the end of a line is square, and would blunt the point.
+        // into the head, but stops while the head still covers the whole width of it: the end of a line is
+        // square, and would show beside the head's point.
         const head = hasHead ? geometry.heads[0] : undefined;
         const stopsShortOfTheTip = !head ? 0
-            : head.half ? Math.min(headSize, 1.3 * a.lineWidth / 2 * headSize / head.halfWidth)
+            : head.half ? Math.min(headSize, 1.3 * headSize * a.lineWidth / head.halfWidth)
             : headSize;
         geometry.line = {
             x1: sx + ux * (from + (bothEnds ? headSize : 0)) + ox,
