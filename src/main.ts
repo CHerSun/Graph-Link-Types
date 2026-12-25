@@ -1,6 +1,7 @@
 import { Plugin, Notice , App, PluginSettingTab, Setting} from 'obsidian';
 import type { TextComponent } from 'obsidian';
-import { getAPI } from 'obsidian-dataview';
+import type { DataviewApi } from 'obsidian-dataview';
+import { dataviewApi } from 'src/runtime';
 import { ObsidianRenderer, GraphLinkTypesPluginSettings, NumericSetting } from 'src/types';
 import { LinkManager } from 'src/linkManager';
 import { DEFAULT_LINE_THICKNESS, DEFAULT_ARROWHEAD_SIZE, DEFAULT_BRIGHTNESS } from 'src/arrows';
@@ -118,7 +119,7 @@ class GraphLinkTypesSettingTab extends PluginSettingTab {
 export default class GraphLinkTypesPlugin extends Plugin {
     
     settings: GraphLinkTypesPluginSettings;
-    api: ReturnType<typeof getAPI> = null;
+    api: DataviewApi | null = null;
     currentRenderer: ObsidianRenderer | null = null;
     animationFrameId: number | null = null;
     linkManager = new LinkManager();
@@ -150,15 +151,14 @@ export default class GraphLinkTypesPlugin extends Plugin {
         this.linkManager.resolveLink = (linkpath, sourcePath) =>
             this.app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath)?.path ?? null;
 
-        // Try to get Dataview API — may not be ready yet if Dataview
-        // loads after this plugin (class field initializers run before
-        // any lifecycle method, so getAPI() at construction time fails)
-        this.api = getAPI();
+        // Try to get Dataview's API — may not be there yet if Dataview
+        // loads after this plugin
+        this.api = dataviewApi();
         if (!this.api) {
             // Dataview not ready yet — wait for its API registration event
             // @ts-ignore
             this.registerEvent(this.app.metadataCache.on("dataview:api-ready", () => {
-                this.useDataview(getAPI());
+                this.useDataview(dataviewApi());
                 this.initEventHandlers();
             }));
             return;
@@ -170,7 +170,7 @@ export default class GraphLinkTypesPlugin extends Plugin {
 
     // Take Dataview's API as it is just now. Its index may have been built long before this plugin was switched
     // on, and "dataview:index-ready" may not come again: its types can be trusted from the start if it is ready.
-    private useDataview(api: ReturnType<typeof getAPI> | null): void {
+    private useDataview(api: DataviewApi | null): void {
         this.api = api;
         this.linkManager.api = api;
         this.indexReady = Boolean(api?.index?.initialized);
