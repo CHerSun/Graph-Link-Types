@@ -61,7 +61,7 @@ export const DEFAULT_LINE_THICKNESS = 3;
 export const DEFAULT_ARROWHEAD_SIZE = 1;
 // How strongly an arrow is drawn, in percent of its strength: normally; faded, because a note is pointed at
 // that it does not touch; and bright, because it touches that note.
-export const DEFAULT_BRIGHTNESS = { normal: 100, dimmed: 20, highlighted: 170 };
+export const DEFAULT_BRIGHTNESS = { normal: 80, dimmed: 20, highlighted: 170 };
 
 // Notes and labels grow with the square root of the zoom; the arrow does the same to stay in proportion.
 const headLength = (zoom: number, scale: number) => 9 * Math.sqrt(zoom) * scale;
