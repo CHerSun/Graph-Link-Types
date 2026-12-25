@@ -146,6 +146,9 @@ export default class GraphLinkTypesPlugin extends Plugin {
         this.addSettingTab(new GraphLinkTypesSettingTab(this.app, this));
         // The theme turned over: every colour is drawn again
         this.linkManager.onThemeChanged = () => this.requestDraw();
+        // Obsidian says which note a link points at
+        this.linkManager.resolveLink = (linkpath, sourcePath) =>
+            this.app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath)?.path ?? null;
 
         // Try to get Dataview API — may not be ready yet if Dataview
         // loads after this plugin (class field initializers run before
@@ -155,15 +158,22 @@ export default class GraphLinkTypesPlugin extends Plugin {
             // Dataview not ready yet — wait for its API registration event
             // @ts-ignore
             this.registerEvent(this.app.metadataCache.on("dataview:api-ready", () => {
-                this.api = getAPI();
-                this.linkManager.api = this.api;
+                this.useDataview(getAPI());
                 this.initEventHandlers();
             }));
             return;
         }
 
-        this.linkManager.api = this.api;
+        this.useDataview(this.api);
         this.initEventHandlers();
+    }
+
+    // Take Dataview's API as it is just now. Its index may have been built long before this plugin was switched
+    // on, and "dataview:index-ready" may not come again: its types can be trusted from the start if it is ready.
+    private useDataview(api: ReturnType<typeof getAPI> | null): void {
+        this.api = api;
+        this.linkManager.api = api;
+        this.indexReady = Boolean(api?.index?.initialized);
     }
 
     // Called when the plugin is disabled or Obsidian quits: leave the graph as it was before the plugin loaded.
