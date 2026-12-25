@@ -39,11 +39,11 @@ export interface ArrowLayout {
     scale: number;
     panX: number;
     panY: number;
-    // The notes' radii on screen
+    // The notes' radii on the screen, of the circles Obsidian draws for them: the arrow starts and ends on those
     sourceRadius: number;
     targetRadius: number;
     shape: LinkShape;
-    // Draw a line of this link's own, beside Obsidian's
+    // Draw a line of this link's own (Type Colors)
     line: boolean;
     // What the label measures on the screen
     labelWidth: number;
@@ -96,14 +96,15 @@ export function layoutArrow(a: ArrowLayout): ArrowGeometry {
     const bothEnds = a.shape === LinkShape.MutualSame;
     const apart = a.shape === LinkShape.MutualDifferent;
 
-    // Where the drawing starts and ends along the link: a little away from the notes
-    const clearance = (a.line ? 1.5 : 1) * Math.sqrt(zoom);
-    const from = a.sourceRadius + clearance, to = length - a.targetRadius - clearance;
-
-    // A link with a line of its own has it beside Obsidian's line. The two lines of a pair with different
-    // types are put further apart than a single line, so that they can be told apart.
-    const offset = a.line ? (apart ? 3 : 1.5) * Math.sqrt(zoom) : 0;
+    // A link with a line of its own has it on Obsidian's line. Only the two lines of a pair with different
+    // types are put to either side of it, so that they can be told apart.
+    const offset = a.line && apart ? 3 * Math.sqrt(zoom) : 0;
     const ox = nx * offset, oy = ny * offset;
+
+    // Where the drawing starts and ends along the link: on the circles of the notes, touching them and no
+    // further. A line that does not run through the middle of a circle meets it a little further along.
+    const reach = (radius: number): number => (offset < radius ? Math.sqrt(radius * radius - offset * offset) : 0);
+    const from = reach(a.sourceRadius), to = length - reach(a.targetRadius);
 
     // A head shrinks on a short link, and is left out when there is no room for it
     const headSize = Math.min((apart ? halfHeadLength : headLength)(zoom), Math.max(0, (to - from) / (bothEnds ? 2.4 : 1.35)));
@@ -122,13 +123,17 @@ export function layoutArrow(a: ArrowLayout): ArrowGeometry {
     }
 
     if (a.line) {
-        // A full head sits on the end of the line; a half head hangs on its side, so the line runs to the tip
-        const keepsClearOfHead = hasHead && !geometry.heads[0].half ? headSize : 0;
+        // A full head sits on the end of the line. A half head hangs on the side of it, and the line runs on
+        // into the head, but stops short of its tip: the end of a line is square, and would blunt the point.
+        const head = hasHead ? geometry.heads[0] : undefined;
+        const stopsShortOfTheTip = !head ? 0
+            : head.half ? Math.min(headSize, 1.3 * a.lineWidth / 2 * headSize / head.halfWidth)
+            : headSize;
         geometry.line = {
             x1: sx + ux * (from + (bothEnds ? headSize : 0)) + ox,
             y1: sy + uy * (from + (bothEnds ? headSize : 0)) + oy,
-            x2: sx + ux * (to - keepsClearOfHead) + ox,
-            y2: sy + uy * (to - keepsClearOfHead) + oy,
+            x2: sx + ux * (to - stopsShortOfTheTip) + ox,
+            y2: sy + uy * (to - stopsShortOfTheTip) + oy,
         };
     }
 
@@ -141,11 +146,12 @@ export function layoutArrow(a: ArrowLayout): ArrowGeometry {
     const ax = ry, ay = -rx;
 
     // Which side of the line the label lies on: a pair's label on the far side of its own line, away from the
-    // other one's; a single label above the text, as a caption. Either way it clears the link's own line where
-    // that lies on the same side, so that it never crosses a line.
+    // other one's; a single label above the text, as a caption. Where the link's own line is on that side, or
+    // on the link itself, of which it covers that side's half, the gap starts at the edge of the line; so the
+    // label never crosses a line.
     const sideX = apart ? nx : ax, sideY = apart ? ny : ay;
-    const ownLineOnThatSide = a.line && sideX * nx + sideY * ny > 0;
-    const distance = (ownLineOnThatSide ? offset + a.lineWidth / 2 : 0) + labelGap(zoom) + a.labelHeight / 2;
+    const lineBeforeTheLabel = a.line && (offset === 0 || sideX * nx + sideY * ny > 0);
+    const distance = (lineBeforeTheLabel ? offset + a.lineWidth / 2 : 0) + labelGap(zoom) + a.labelHeight / 2;
 
     // Where along the line: its middle, unless the label would reach into an arrowhead
     const middle = Math.max(from, (from + to) / 2);

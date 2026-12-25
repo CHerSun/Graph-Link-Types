@@ -280,7 +280,7 @@ export class LinkManager {
         stage.addChild(text);
         gltLink.pixiText = text;
 
-        // The arrow. With Type Colors it is a line of its own, beside Obsidian's, with a head at its end.
+        // The arrow. With Type Colors it is a line of its own, on Obsidian's line, with a head at its end.
         // Without it, only the heads, on Obsidian's line, so that the direction can still be seen.
         if (settings.tagColors || settings.showArrows) {
             const graphics = new Graphics();
@@ -544,33 +544,37 @@ export class LinkManager {
     }
 
     // Draw a link's arrow: its own line if it has one, and its heads
+    // Draw a link's arrow: its heads, then its own line if it has one
     private drawArrow(graphics: Graphics, gltLink: GltLink, geometry: ArrowGeometry, renderer: ObsidianRenderer): void {
         graphics.clear(); // Clear the previous drawing to prepare for the update
         const color = gltLink.colored ? this.shownColor(gltLink.color) : this.textColor;
+
+        // The heads are filled and never outlined, so they are drawn before the line's style is set. An outline
+        // would run past the tip of so narrow a triangle: a good 4 px with a mitered corner, and into the note.
+        if (geometry.heads.length > 0) {
+            // The heads are what tell the directions apart, so they are not faded like the line
+            graphics.beginFill(color, gltLink.colored ? 1 : 0.8);
+            for (const head of geometry.heads) {
+                // The middle of the head's base
+                const baseX = head.x - head.dx * head.length, baseY = head.y - head.dy * head.length;
+                graphics.moveTo(head.x, head.y); // The tip
+                if (head.half) {
+                    graphics.lineTo(baseX, baseY);
+                    graphics.lineTo(baseX + head.ax * head.halfWidth, baseY + head.ay * head.halfWidth);
+                } else {
+                    graphics.lineTo(baseX + head.ax * head.halfWidth, baseY + head.ay * head.halfWidth);
+                    graphics.lineTo(baseX - head.ax * head.halfWidth, baseY - head.ay * head.halfWidth);
+                }
+                graphics.closePath();
+            }
+            graphics.endFill();
+        }
+
         if (geometry.line) {
             graphics.lineStyle(this.lineWidth(renderer), color, 0.6);
-            graphics.moveTo(geometry.line.x1, geometry.line.y1); // Move to the starting point of the line (source node)
-            graphics.lineTo(geometry.line.x2, geometry.line.y2); // Draw the line up to its head (target node)
+            graphics.moveTo(geometry.line.x1, geometry.line.y1); // The note the link starts at
+            graphics.lineTo(geometry.line.x2, geometry.line.y2); // Up to its head
         }
-        if (geometry.heads.length === 0) {
-            return;
-        }
-        // The heads are what tell the directions apart, so they are not faded like the line
-        graphics.beginFill(color, gltLink.colored ? 1 : 0.8);
-        for (const head of geometry.heads) {
-            // The middle of the head's base
-            const baseX = head.x - head.dx * head.length, baseY = head.y - head.dy * head.length;
-            graphics.moveTo(head.x, head.y); // The tip
-            if (head.half) {
-                graphics.lineTo(baseX, baseY);
-                graphics.lineTo(baseX + head.ax * head.halfWidth, baseY + head.ay * head.halfWidth);
-            } else {
-                graphics.lineTo(baseX + head.ax * head.halfWidth, baseY + head.ay * head.halfWidth);
-                graphics.lineTo(baseX - head.ax * head.halfWidth, baseY - head.ay * head.halfWidth);
-            }
-            graphics.closePath();
-        }
-        graphics.endFill();
     }
 
     // How thick a line of the plugin's own is, across
