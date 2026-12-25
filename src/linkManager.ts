@@ -1,6 +1,6 @@
 
 import { ObsidianRenderer, ObsidianLink, GltLink, DataviewLinkType, GltLegendGraphic, LinkShape, GraphLinkTypesPluginSettings, ignorePointerEvents } from 'src/types';
-import { layoutArrow } from 'src/arrows';
+import { layoutArrow, DEFAULT_ARROWHEAD_SIZE, DEFAULT_BRIGHTNESS, DEFAULT_LINE_THICKNESS } from 'src/arrows';
 import type { ArrowGeometry } from 'src/arrows';
 import { legibleColor } from 'src/colours';
 
@@ -165,6 +165,7 @@ export class LinkManager {
                     color: undefined,
                     sourceX: NaN, sourceY: NaN, targetX: NaN, targetY: NaN, // never drawn yet
                     sourceAlpha: 0, targetAlpha: 0,
+                    fade: NaN,
                 });
                 // What a link looks like also depends on whether its opposite number is on the graph
                 this.settle(renderer, key, settings, settled);
@@ -280,15 +281,13 @@ export class LinkManager {
         stage.addChild(text);
         gltLink.pixiText = text;
 
-        // The arrow. With Type Colors it is a line of its own, on Obsidian's line, with a head at its end.
-        // Without it, only the heads, on Obsidian's line, so that the direction can still be seen.
-        if (settings.tagColors || settings.showArrows) {
-            const graphics = new Graphics();
-            graphics.zIndex = 0;
-            ignorePointerEvents(graphics); // see the label above
-            stage.addChild(graphics);
-            gltLink.pixiGraphics = graphics;
-        }
+        // The arrow: a line with a head at its end, drawn the same way whether it is coloured or not. Only
+        // the colour differs: that of its type, or that of the text.
+        const graphics = new Graphics();
+        graphics.zIndex = 0;
+        ignorePointerEvents(graphics); // see the label above
+        stage.addChild(graphics);
+        gltLink.pixiGraphics = graphics;
     }
 
     // Take a link's label and arrow off the graph, and give its colour back
@@ -435,8 +434,9 @@ export class LinkManager {
         this.dirty = true;
     }
 
-    // Bring the arrows in step with the graph for this frame, and report whether anything was drawn.
-    // A link whose endpoints and label alpha are what they were when it was last drawn costs a few
+    // Bring the arrows in step with the graph for this frame, and report whether any of them is still on its
+    // way from one strength to another, so that the caller can ask for the frame that carries it further.
+    // A link whose endpoints, label alpha and strength are what they were when it was last drawn costs a few
     // comparisons. Nothing is looked up by key and no string is built per link.
     update(renderer: ObsidianRenderer, settings: GraphLinkTypesPluginSettings): boolean {
         const stage = renderer.px ? renderer.px.stage : undefined;
@@ -468,7 +468,16 @@ export class LinkManager {
         const redrawAll = this.dirty || viewChanged || colorChanged || themeChanged;
         this.dirty = false;
 
-        let drawn = false;
+        // How strongly an arrow is drawn in each of its three states. Which one it is in follows from whether a
+        // note is pointed at, and whether the arrow touches that note.
+        const strength = this.strengths(settings);
+        const pointedAt = this.pointedAt(renderer);
+        // How strong the names of the notes are at this zoom, where the renderer tells it. That leaves the
+        // fading of names out of it, which the arrow's own strength already has.
+        const names = typeof renderer.textAlpha === 'number' ? Math.min(1, Math.max(0, renderer.textAlpha)) : undefined;
+        const lineWidth = this.lineWidth(renderer, settings);
+
+        let fading = false;
         this.linksMap.forEach((gltLink) => {
             const text = gltLink.pixiText;
             const graphics = gltLink.pixiGraphics;
@@ -480,11 +489,23 @@ export class LinkManager {
                 return;
             }
 
+            const wanted = pointedAt === null ? strength.normal
+                : source.id === pointedAt || target.id === pointedAt ? strength.highlighted
+                : strength.dimmed;
+            // The strength this frame eases towards. It snaps to the one it should have at the end, so what
+            // tells whether the arrow changed is not whether it is there, but whether it moved at all.
+            const before = gltLink.fade;
+            const fade = this.ease(before, wanted);
+            gltLink.fade = fade;
+            if (fade !== wanted) {
+                fading = true;
+            }
+
             const sourceText = source.text;
             const targetText = target.text;
             const sourceAlpha = sourceText ? sourceText.alpha : 0;
             const targetAlpha = targetText ? targetText.alpha : 0;
-            if (!redrawAll
+            if (!redrawAll && fade === before
                 && gltLink.sourceX === source.x && gltLink.sourceY === source.y
                 && gltLink.targetX === target.x && gltLink.targetY === target.y
                 && gltLink.sourceAlpha === sourceAlpha && gltLink.targetAlpha === targetAlpha) {
@@ -496,7 +517,6 @@ export class LinkManager {
             gltLink.targetY = target.y;
             gltLink.sourceAlpha = sourceAlpha;
             gltLink.targetAlpha = targetAlpha;
-            drawn = true;
 
             if (text) {
                 text.scale.set(1 / (3 * renderer.nodeScale));
@@ -513,47 +533,56 @@ export class LinkManager {
                 sourceRadius: this.nodeRadius(source, renderer),
                 targetRadius: this.nodeRadius(target, renderer),
                 shape: gltLink.shape,
-                line: gltLink.colored,
+                heads: settings.showArrows,
+                headScale: settings.arrowheadSize ?? DEFAULT_ARROWHEAD_SIZE,
                 labelWidth: text ? text.width : 0,
                 labelHeight: text ? text.height : 0,
-                lineWidth: this.lineWidth(renderer),
+                lineWidth,
             });
 
             if (text && text.parent === stage) {
                 text.x = geometry.labelX;
                 text.y = geometry.labelY;
-                // Along its arrow: one of a pair reads the way that arrow points, so it may lie upside down
+                // Along its arrow
                 text.rotation = geometry.labelRotation;
                 if (colorChanged || themeChanged) {
                     text.style.fill = gltLink.colored ? this.shownColor(gltLink.color) : this.textColor;
                 }
                 if (!settings.tagNames) {
                     text.alpha = 0.0;
-                } else if (!sourceAlpha || !targetAlpha) {
-                    text.alpha = 0.9; // a note that shows no label of its own gives nothing to fade with
                 } else {
-                    text.alpha = Math.max(sourceAlpha, targetAlpha);
+                    // As strong as the names of the notes, times the arrow's own strength. Where the renderer does
+                    // not tell how strong the names are, it is the stronger of the two; and where they are not
+                    // shown at all, the label keeps 0.9: a note that shows no name gives nothing to fade with.
+                    let shown: number;
+                    if (names !== undefined) {
+                        shown = names > 0 ? names : 0.9;
+                    } else if (!sourceAlpha || !targetAlpha) {
+                        shown = 0.9;
+                    } else {
+                        shown = Math.max(sourceAlpha, targetAlpha);
+                    }
+                    text.alpha = Math.min(1, shown * fade);
                 }
             }
 
             if (graphics && graphics.parent === stage) {
-                this.drawArrow(graphics, gltLink, geometry, renderer);
+                this.drawArrow(graphics, gltLink, geometry, fade, lineWidth);
             }
         });
-        return drawn;
+        return fading;
     }
 
-    // Draw a link's arrow: its own line if it has one, and its heads
-    // Draw a link's arrow: its heads, then its own line if it has one
-    private drawArrow(graphics: Graphics, gltLink: GltLink, geometry: ArrowGeometry, renderer: ObsidianRenderer): void {
+    // Draw a link's arrow: its heads, then its line. The strength is how strongly it is drawn just now.
+    private drawArrow(graphics: Graphics, gltLink: GltLink, geometry: ArrowGeometry, strength: number, lineWidth: number): void {
         graphics.clear(); // Clear the previous drawing to prepare for the update
         const color = gltLink.colored ? this.shownColor(gltLink.color) : this.textColor;
 
         // The heads are filled and never outlined, so they are drawn before the line's style is set. An outline
         // would run past the tip of so narrow a triangle: a good 4 px with a mitered corner, and into the note.
         if (geometry.heads.length > 0) {
-            // The heads are what tell the directions apart, so they are not faded like the line
-            graphics.beginFill(color, gltLink.colored ? 1 : 0.8);
+            // The heads are what tell the directions apart, so the line is drawn more faintly than they are
+            graphics.beginFill(color, Math.min(1, (gltLink.colored ? 1 : 0.8) * strength));
             for (const head of geometry.heads) {
                 // The middle of the head's base
                 const baseX = head.x - head.dx * head.length, baseY = head.y - head.dy * head.length;
@@ -571,15 +600,40 @@ export class LinkManager {
         }
 
         if (geometry.line) {
-            graphics.lineStyle(this.lineWidth(renderer), color, 0.6);
+            graphics.lineStyle(lineWidth, color, Math.min(1, 0.6 * strength));
             graphics.moveTo(geometry.line.x1, geometry.line.y1); // The note the link starts at
             graphics.lineTo(geometry.line.x2, geometry.line.y2); // Up to its head
         }
     }
 
-    // How thick a line of the plugin's own is, across
-    private lineWidth(renderer: ObsidianRenderer): number {
-        return 3 / Math.sqrt(renderer.nodeScale);
+    // How thick a line is across. It grows a little with the zoom, as labels do, and less than the arrowheads do.
+    private lineWidth(renderer: ObsidianRenderer, settings: GraphLinkTypesPluginSettings): number {
+        return (settings.lineThickness ?? DEFAULT_LINE_THICKNESS) / Math.sqrt(renderer.nodeScale);
+    }
+
+    // How strongly arrows are drawn in each of their three states, as factors of their own strength. A setting
+    // left empty stands for its default.
+    private strengths(settings: GraphLinkTypesPluginSettings): { normal: number; dimmed: number; highlighted: number } {
+        const of = (value: number | undefined, fallback: number): number => (value ?? fallback) / 100;
+        return {
+            normal: of(settings.brightnessNormal, DEFAULT_BRIGHTNESS.normal),
+            dimmed: of(settings.brightnessDimmed, DEFAULT_BRIGHTNESS.dimmed),
+            highlighted: of(settings.brightnessHighlighted, DEFAULT_BRIGHTNESS.highlighted),
+        };
+    }
+
+    // The note the pointer rests on, or the one being dragged, if there is one
+    private pointedAt(renderer: ObsidianRenderer): string | null {
+        if (typeof renderer.getHighlightNode !== 'function') return null;
+        const node = renderer.getHighlightNode();
+        return node && typeof node.id === 'string' ? node.id : null;
+    }
+
+    // A strength on its way to the one it should have: it covers a seventh of what is left each frame, as
+    // Obsidian's own fades do, and snaps to it when nearly there. One never drawn starts as it should be.
+    private ease(current: number, wanted: number): number {
+        if (!(current >= 0)) return wanted;
+        return Math.abs(wanted - current) < 0.004 ? wanted : current + (wanted - current) / 7;
     }
 
     // A note's radius on screen. Obsidian draws a note with a radius of 3·√(weight + 1) graph units, at least 8

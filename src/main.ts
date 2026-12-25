@@ -1,7 +1,9 @@
 import { Plugin, Notice , App, PluginSettingTab, Setting} from 'obsidian';
+import type { TextComponent } from 'obsidian';
 import { getAPI } from 'obsidian-dataview';
-import { ObsidianRenderer, GraphLinkTypesPluginSettings } from 'src/types';
+import { ObsidianRenderer, GraphLinkTypesPluginSettings, NumericSetting } from 'src/types';
 import { LinkManager } from 'src/linkManager';
+import { DEFAULT_LINE_THICKNESS, DEFAULT_ARROWHEAD_SIZE, DEFAULT_BRIGHTNESS } from 'src/arrows';
 
 const DEFAULT_SETTINGS: GraphLinkTypesPluginSettings = {
     tagColors: false, // By default, the feature is enabled
@@ -71,11 +73,38 @@ class GraphLinkTypesSettingTab extends PluginSettingTab {
 
         new Setting(containerEl)
             .setName('Arrowheads')
-            .setDesc('Draw an arrowhead where each link points, whether Type Colors is on or not. Two notes that link to each other with the same type get one line with a head at each end.')
+            .setDesc('Draw an arrowhead where each link points. Without them, links are drawn as lines.')
             .addToggle(toggle => toggle
                 .setValue(this.plugin.settings.showArrows)
                 .onChange(async (value) => {
                     this.plugin.settings.showArrows = value;
+                    await this.plugin.saveSettings();
+                    this.plugin.onSettingsChanged();
+                }));
+
+        this.numberSetting('Line thickness', 'How thick a link\'s line is, in pixels', 'lineThickness', DEFAULT_LINE_THICKNESS);
+        this.numberSetting('Arrowhead size', 'How large the arrowheads are, compared with their usual size', 'arrowheadSize', DEFAULT_ARROWHEAD_SIZE);
+        this.numberSetting('Brightness', 'How strongly links are drawn, in percent, while no note is pointed at', 'brightnessNormal', DEFAULT_BRIGHTNESS.normal);
+        this.numberSetting('Brightness while faded', 'How strongly links are drawn, in percent, while a note is pointed at that they do not touch', 'brightnessDimmed', DEFAULT_BRIGHTNESS.dimmed);
+        this.numberSetting('Brightness while bright', 'How strongly links are drawn, in percent, while they touch the note that is pointed at', 'brightnessHighlighted', DEFAULT_BRIGHTNESS.highlighted);
+    }
+
+    // A setting that is a number. Its field may be left empty, which means the default; the empty field shows it.
+    private numberSetting(name: string, what: string, key: NumericSetting, fallback: number): void {
+        new Setting(this.containerEl)
+            .setName(name)
+            .setDesc(`${what}. Leave the field empty to use the default, ${fallback}.`)
+            .addText((text) => text
+                .setPlaceholder(String(fallback))
+                .setValue(this.plugin.settings[key] === undefined ? '' : String(this.plugin.settings[key]))
+                .onChange(async (value) => {
+                    const number = parseFloat(value);
+                    // Empty, or not a number: back to the default, and nothing saved for it
+                    if (value.trim() !== '' && Number.isFinite(number) && number >= 0) {
+                        this.plugin.settings[key] = number;
+                    } else {
+                        delete this.plugin.settings[key];
+                    }
                     await this.plugin.saveSettings();
                     this.plugin.onSettingsChanged();
                 }));
@@ -101,6 +130,11 @@ export default class GraphLinkTypesPlugin extends Plugin {
     // Whether the arrows are drawn as part of the frames Obsidian draws (see hookIntoRenders)
     private drawsWithObsidian = false;
     private reportedDrawError = false;
+    // Whether Obsidian drew a frame since this plugin last drew one of its own, whether the frame being drawn
+    // is one of the plugin's own, and whether any arrow was still fading at the last update
+    private obsidianDrew = false;
+    private ownFrame = false;
+    private fading = false;
 
     // Lifecycle method called when the plugin is loaded
     async onload(): Promise<void> {
@@ -205,13 +239,13 @@ export default class GraphLinkTypesPlugin extends Plugin {
         if (!this.currentRenderer) {
             return;
         }
-        if (previous.tagColors !== this.settings.tagColors || previous.showArrows !== this.settings.showArrows) {
-            // Lines and arrowheads are made per link, so these two toggles rebuild them
+        if (previous.tagColors !== this.settings.tagColors) {
+            // A link takes its colour when it is put on the graph
             this.linkManager.destroyMap(this.currentRenderer);
         } else if (previous.tagLegend !== this.settings.tagLegend) {
             this.linkManager.setLegendVisible(this.settings.tagLegend);
         }
-        // Showing or hiding names changes every arrow, moved or not
+        // Everything else only changes how the arrows are drawn, which the next frame picks up
         this.linkManager.invalidate();
         this.requestDraw();
     }
@@ -337,9 +371,20 @@ export default class GraphLinkTypesPlugin extends Plugin {
                 this.linkManager.syncLinks(renderer, renderer.links, this.settings);
             }
 
-            // Move the arrows that need it
-            this.linkManager.update(renderer, this.settings);
+            if (!this.ownFrame) {
+                this.obsidianDrew = true;
+            }
+
+            // Move the arrows that need it. Some may be on their way from one strength to another, as while a
+            // note is pointed at; Obsidian asks for no frame to carry them further, so this does.
+            this.fading = this.linkManager.update(renderer, this.settings);
+            if (this.fading) {
+                this.askForFrame();
+            }
         } catch (error) {
+            // Not knowing whether any is still fading, ask for no frame of its own: one that throws every time
+            // would otherwise never stop asking
+            this.fading = false;
             if (!this.reportedDrawError) {
                 // Once per graph: this runs on every frame, and one report tells the story
                 this.reportedDrawError = true;
@@ -356,8 +401,13 @@ export default class GraphLinkTypesPlugin extends Plugin {
             return;
         }
         this.syncPending = true;
+        // This is asked for outside any frame, so a frame of Obsidian's that is on record is an earlier one
+        this.obsidianDrew = false;
+        this.askForFrame();
+    }
 
-        // Ask for one frame. A frame that is already asked for counts; they are never stacked.
+    // Ask for one frame. A frame that is already asked for counts; they are never stacked.
+    private askForFrame(): void {
         if (this.animationFrameId === null) {
             this.animationFrameId = requestAnimationFrame(this.tick);
         }
@@ -375,10 +425,26 @@ export default class GraphLinkTypesPlugin extends Plugin {
             this.dropRenderer();
             return;
         }
-        if (typeof renderer.px.render === 'function') {
-            renderer.px.render();
-        } else {
-            this.beforeRender();
+        // Obsidian is drawing frames of its own just now, and they carry the arrows: one of this plugin's own
+        // would only draw the same frame again. It goes on being asked for while arrows are still fading, in
+        // case Obsidian's frames stop before they have got there.
+        const obsidianIsDrawing = this.obsidianDrew;
+        this.obsidianDrew = false;
+        if (obsidianIsDrawing) {
+            if (this.fading) {
+                this.askForFrame();
+            }
+            return;
+        }
+        this.ownFrame = true;
+        try {
+            if (typeof renderer.px.render === 'function') {
+                renderer.px.render();
+            } else {
+                this.beforeRender();
+            }
+        } finally {
+            this.ownFrame = false;
         }
     };
 
