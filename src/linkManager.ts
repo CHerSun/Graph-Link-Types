@@ -427,6 +427,11 @@ export class LinkManager {
     private layoutLegend(): void {
         this.yOffset = 5;
         this.tagColors.forEach((legendGraphic) => {
+            // An entry that went with its stage when Obsidian destroyed it has nothing left to be placed, and
+            // PIXI throws at the first property set on it
+            if (legendGraphic.legendText.destroyed) {
+                return;
+            }
             const text = legendGraphic.legendText;
             const line = legendGraphic.legendGraphics;
             text.y = this.yOffset;

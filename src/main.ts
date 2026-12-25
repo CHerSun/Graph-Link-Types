@@ -2,7 +2,7 @@ import { Plugin, Notice , App, PluginSettingTab, Setting} from 'obsidian';
 import type { TextComponent } from 'obsidian';
 import type { DataviewApi } from 'obsidian-dataview';
 import { dataviewApi } from 'src/runtime';
-import { ObsidianRenderer, GraphLinkTypesPluginSettings, NumericSetting } from 'src/types';
+import { ObsidianRenderer, StageWithFarewell, GraphLinkTypesPluginSettings, NumericSetting } from 'src/types';
 import { LinkManager } from 'src/linkManager';
 import { DEFAULT_LINE_THICKNESS, DEFAULT_ARROWHEAD_SIZE, DEFAULT_BRIGHTNESS } from 'src/arrows';
 
@@ -131,8 +131,10 @@ export default class GraphLinkTypesPlugin extends Plugin {
     private pendingRefresh: Set<string> | null = new Set<string>(); // null means: every page
     private appliedSettings: GraphLinkTypesPluginSettings;
     private lastSync = 0;
-    // Whether the arrows are drawn as part of the frames Obsidian draws (see hookIntoRenders)
-    private drawsWithObsidian = false;
+    // PIXI's renderer the plugin draws along with, and the stage it watches over (see hookIntoRenders). Both are
+    // what the plugin hooked, which may no longer be what the graph goes by.
+    private hookedRenderer: ObsidianRenderer['px']['renderer'] | null = null;
+    private hookedStage: StageWithFarewell | null = null;
     private reportedDrawError = false;
     // Whether Obsidian drew a frame since this plugin last drew one of its own, whether the frame being drawn
     // is one of the plugin's own, and whether any arrow was still fading at the last update
@@ -190,12 +192,21 @@ export default class GraphLinkTypesPlugin extends Plugin {
             this.refreshTimer = null;
         }
         this.pendingRefresh = new Set<string>();
-        if (this.currentRenderer) {
-            this.stopDrawingWithObsidian(this.currentRenderer);
-            this.linkManager.destroyMap(this.currentRenderer);
-            this.currentRenderer = null;
-            this.linkManager.reset();
+        const renderer = this.currentRenderer;
+        if (!renderer) {
+            return;
         }
+        // This graph is let go of whatever meets the code below. Obsidian may have destroyed its stage since, with
+        // all that was on it: an exception half-way through once left the plugin bound to a graph that was gone,
+        // and it drew on no graph again until it was switched off and on.
+        this.currentRenderer = null;
+        this.stopDrawingWithObsidian();
+        try {
+            this.linkManager.destroyMap(renderer);
+        } catch (error) {
+            console.error('Graph Link Types could not take its arrows off the graph', error);
+        }
+        this.linkManager.reset();
     }
 
     private initEventHandlers(): void {
@@ -320,24 +331,32 @@ export default class GraphLinkTypesPlugin extends Plugin {
             || this.app.workspace.getLeavesOfType('localgraph').length > 0;
     }
 
+    // Look for a graph to draw on again shortly, as long as one is open: a view that Obsidian is building anew
+    // has no stage for a moment. Given up on eventually, so that nothing looks for ever.
+    private lookAgain(): void {
+        if (this.hasGraphView() && this.bindAttempts++ < MAX_BIND_ATTEMPTS) {
+            this.scheduleBind();
+        }
+    }
+
     checkAndUpdateRenderer(): void {
         const newRenderer = this.findRenderer();
         if (!newRenderer) {
             this.dropRenderer();
-            // A graph view that is still opening does not have its stage yet: look again, but give up eventually.
-            if (this.hasGraphView() && this.bindAttempts++ < MAX_BIND_ATTEMPTS) {
-                this.scheduleBind();
-            }
+            this.lookAgain();
             return;
         }
         this.bindAttempts = 0;
         newRenderer.px.stage.sortableChildren = true;
-        if (newRenderer !== this.currentRenderer) {
-            // The labels were made for another graph, or for none yet: they cannot simply be moved over.
+        // Another view than the one drawn on so far; or the same one with another PIXI application, which Obsidian
+        // makes for it now and then (see hookIntoRenders). The labels belong to the stage that went, whichever
+        // it is: they cannot simply be moved over.
+        if (newRenderer !== this.currentRenderer
+            || (this.hookedRenderer && newRenderer.px.renderer !== this.hookedRenderer)) {
             this.dropRenderer();
             this.currentRenderer = newRenderer;
             this.reportedDrawError = false;
-            this.drawsWithObsidian = this.hookIntoRenders(newRenderer);
+            this.hookIntoRenders(newRenderer);
         }
         this.requestDraw();
     }
@@ -346,23 +365,43 @@ export default class GraphLinkTypesPlugin extends Plugin {
     // in one go, and asks for its next frame right there, so a loop of this plugin's own would always run after
     // that in every frame, and what it moved would reach the screen a frame late. PIXI announces each frame
     // just before drawing it: that is where the arrows are brought in step with what Obsidian just moved.
-    private hookIntoRenders(renderer: ObsidianRenderer): boolean {
+    private hookIntoRenders(renderer: ObsidianRenderer): void {
         const hook = renderer.px.renderer;
-        if (!hook || typeof hook.on !== 'function') {
-            return false;
+        if (hook && typeof hook.on === 'function') {
+            hook.on('prerender', this.beforeRender);
+            this.hookedRenderer = hook;
         }
-        hook.on('prerender', this.beforeRender);
-        return true;
+        // And take leave when the stage goes. Obsidian makes a graph view a new PIXI application whenever the
+        // iframe it draws in is loaded again, which happens as a session starts. The old stage is destroyed with
+        // all that was on it, labels and legend included, and nothing else tells: the hook stays with a renderer
+        // that draws no more.
+        const stage = renderer.px.stage as StageWithFarewell;
+        if (typeof stage.once === 'function') {
+            this.hookedStage = stage;
+            stage.once('destroyed', this.stageDestroyed);
+        }
     }
 
-    private stopDrawingWithObsidian(renderer: ObsidianRenderer): void {
-        if (!this.drawsWithObsidian) {
-            return;
+    // The stage the plugin drew on is being destroyed, with all that was on it. The view is closing, or about to
+    // get a new application: that one is not there yet, so look for it shortly.
+    private stageDestroyed = (): void => {
+        this.dropRenderer();
+        this.lookAgain();
+    };
+
+    // Take leave of what was hooked, which by now may not be what the graph goes by: when Obsidian made a view
+    // a new application without destroying the old one, the hook is still with that one.
+    private stopDrawingWithObsidian(): void {
+        if (this.hookedRenderer) {
+            this.hookedRenderer.off('prerender', this.beforeRender);
+            this.hookedRenderer = null;
         }
-        this.drawsWithObsidian = false;
-        const hook = renderer.px && renderer.px.renderer;
-        if (hook && typeof hook.off === 'function') {
-            hook.off('prerender', this.beforeRender);
+        if (this.hookedStage) {
+            // A stage that is saying goodbye just now takes its listeners off itself
+            if (!this.hookedStage.destroyed) {
+                this.hookedStage.off('destroyed', this.stageDestroyed);
+            }
+            this.hookedStage = null;
         }
     }
 
@@ -433,9 +472,17 @@ export default class GraphLinkTypesPlugin extends Plugin {
         if (!renderer) {
             return;
         }
-        // The view may have been closed since this frame was asked for
+        // The view may have been closed since this frame was asked for, or Obsidian may be building it anew: the
+        // graph is looked for again, for it may be back in a moment
         if (!this.isObsidianRenderer(renderer)) {
             this.dropRenderer();
+            this.lookAgain();
+            return;
+        }
+        // The view is there, but with another application than the one the plugin draws along with: that one went
+        // without a word (see hookIntoRenders). Bind anew, which asks for a frame of its own.
+        if (this.hookedRenderer && renderer.px.renderer !== this.hookedRenderer) {
+            this.checkAndUpdateRenderer();
             return;
         }
         // Obsidian is drawing frames of its own just now, and they carry the arrows: one of this plugin's own
@@ -477,6 +524,8 @@ export default class GraphLinkTypesPlugin extends Plugin {
         return renderer 
             && renderer.px 
             && renderer.px.stage 
+            // A stage that Obsidian destroyed is still there for a moment, and is no graph
+            && !renderer.px.stage.destroyed
             && typeof renderer.panX === 'number'
             && typeof renderer.panY === 'number'
             && typeof renderer.px.stage.addChild === 'function' 
