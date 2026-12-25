@@ -4,8 +4,9 @@ import { layoutArrow, DEFAULT_ARROWHEAD_SIZE, DEFAULT_BRIGHTNESS, DEFAULT_LINE_T
 import type { ArrowGeometry } from 'src/arrows';
 import { legibleColor } from 'src/colours';
 import { getLinkpath } from 'obsidian';
-
-import { Text, TextStyle , Graphics, Color}  from 'pixi.js';
+import { obsidianPixi } from 'src/runtime';
+import type { Pixi } from 'src/runtime';
+import type { Graphics } from 'pixi.js';
 
 // Percent-escapes off, as Obsidian takes them off a link, and the text brought to one Unicode form; text that
 // is not escaped properly stays as it is.
@@ -164,20 +165,26 @@ export class LinkManager {
             if (!link || !link.source || !link.target) continue;
             const key = this.generateKey(link.source.id, link.target.id);
             currentKeys.add(key);
-            if (!this.linksMap.has(key)) {
-                this.linksMap.set(key, {
-                    obsidianLink: link,
-                    // Look the type up once: it is the text of the label and the key into the legend
-                    linkType: this.getMetadataKeyForLink(link.source.id, link.target.id),
-                    shape: LinkShape.None,
-                    colored: false,
-                    pixiText: null,
-                    pixiGraphics: null,
-                    color: undefined,
-                    sourceX: NaN, sourceY: NaN, targetX: NaN, targetY: NaN, // never drawn yet
-                    sourceAlpha: 0, targetAlpha: 0,
-                    fade: NaN,
-                });
+            // A link that should draw but has nothing up went without PIXI when it appeared (see putUp): try again
+            const known = this.linksMap.get(key);
+            const shouldDrawButDoesNot = !!known && known.pixiText === null
+                && known.shape !== LinkShape.None && known.shape !== LinkShape.MutualSameHidden;
+            if (!known || shouldDrawButDoesNot) {
+                if (!known) {
+                    this.linksMap.set(key, {
+                        obsidianLink: link,
+                        // Look the type up once: it is the text of the label and the key into the legend
+                        linkType: this.getMetadataKeyForLink(link.source.id, link.target.id),
+                        shape: LinkShape.None,
+                        colored: false,
+                        pixiText: null,
+                        pixiGraphics: null,
+                        color: undefined,
+                        sourceX: NaN, sourceY: NaN, targetX: NaN, targetY: NaN, // never drawn yet
+                        sourceAlpha: 0, targetAlpha: 0,
+                        fade: NaN,
+                    });
+                }
                 // What a link looks like also depends on whether its opposite number is on the graph
                 this.settle(renderer, key, settings, settled);
             }
@@ -261,6 +268,10 @@ export class LinkManager {
     private putUp(renderer: ObsidianRenderer, gltLink: GltLink, settings: GraphLinkTypesPluginSettings): void {
         if (gltLink.shape === LinkShape.None || gltLink.shape === LinkShape.MutualSameHidden || gltLink.linkType === null) return;
         const stage = renderer.px.stage;
+        // Made from Obsidian's own PIXI, of which the stage is (see runtime.ts); without it, nothing goes up
+        const pixi = obsidianPixi();
+        if (!pixi) return;
+        const { Text, TextStyle, Graphics } = pixi;
 
         // What goes up here has not been drawn yet, whatever the link looked like before
         gltLink.sourceX = NaN;
@@ -272,17 +283,17 @@ export class LinkManager {
 
         if (settings.tagColors) {
             gltLink.colored = true;
-            gltLink.color = this.claimLegendEntry(renderer, gltLink.linkType, settings.tagLegend);
+            gltLink.color = this.claimLegendEntry(renderer, gltLink.linkType, settings.tagLegend, pixi);
         }
 
         // Define the style for the text. With Type Colors the label takes the colour of its link.
-        const textStyle: TextStyle = new TextStyle({
+        const textStyle = new TextStyle({
             fontFamily: 'Arial',
             fontSize: 36,
             fill: gltLink.colored ? this.shownColor(gltLink.color) : this.textColor
         });
         // Create new text node
-        const text: Text = new Text(gltLink.linkType, textStyle);
+        const text = new Text(gltLink.linkType, textStyle);
         text.zIndex = 1;
         text.anchor.set(0.5, 0.5);
         // Obsidian's stage is an interactive "static" container, and PIXI hands that mode down to everything
@@ -327,7 +338,7 @@ export class LinkManager {
     }
 
     // The colour of a type, and its entry in the legend the first time the type is used
-    private claimLegendEntry(renderer: ObsidianRenderer, linkType: string, legendVisible: boolean): number {
+    private claimLegendEntry(renderer: ObsidianRenderer, linkType: string, legendVisible: boolean, pixi: Pixi): number {
         const existing = this.tagColors.get(linkType);
         if (existing) {
             existing.nUsing += 1;
@@ -343,6 +354,7 @@ export class LinkManager {
         this.currentTagColorIndex = (this.categoricalColors.indexOf(color) + 1) % this.categoricalColors.length;
 
         // Create and add the label
+        const { Text, Graphics } = pixi;
         const text = new Text(linkType, { fontFamily: 'Arial', fontSize: 14, fill: this.textColor });
         text.x = this.xOffset;
         ignorePointerEvents(text); // see putUp

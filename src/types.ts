@@ -1,4 +1,4 @@
-import { Text , Graphics}  from 'pixi.js';
+import type { Text, Graphics } from 'pixi.js';
 
 // PIXI's typings expose `eventMode` only through a global type mixin, which this project's TypeScript setup
 // does not pick up (it reports the property as missing). It does exist at runtime, so declare it here.
